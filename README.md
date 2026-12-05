@@ -91,6 +91,15 @@ different payload fields for this route, so Patio sends both `instance` and
 `instances`. vLLM's proxy examples do not expose a stable removal API, so
 offboarding is a no-op.
 
+For MindIE Motor Controller integration, set `TOPO_TYPE` to `motor-controller`.
+Patio acts as the per-node agent: it adopts the already-running engine with
+`POST /controller/adopt_instance`, heartbeats endpoint status every 3s, and
+serves the Controller's `GET /node-manager/status` probe. The Controller never
+launches the engine and gains no lifecycle ownership over it — Patio declares
+only the `status` capability. See
+[`doc/motor_controller_registration.md`](doc/motor_controller_registration.md)
+for the protocol mapping, environment variables, and endpoint-group rules.
+
 ### Event Callbacks
 
 Patio can run engine-specific operations as named callbacks. Configure the
@@ -246,7 +255,7 @@ python -m patio.app --host 127.0.0.1 --port 9091
 | `INFERENCE_ENGINE` | Inference engine type (`sglang` or `vllm`) | `sglang` |
 | `INFERENCE_ENGINE_VERSION` | Engine version | `v0.5.3` |
 | `INFERENCE_ENGINE_ENDPOINT` | Engine endpoint URL | `http://localhost:8000` |
-| `TOPO_TYPE` | Topology type (`SGLang`, `vLLM`, or `None`) | `None` |
+| `TOPO_TYPE` | Topology type (`SGLang`, `vLLM`, `motor-controller`, or `None`) | `None` |
 | `ROUTER_ROLE_NAME` | RBG role name for the topology router or proxy | `None` |
 | `ROUTER_PORT` | Port for the topology router or proxy | `None` |
 | `TOPO_CONNECT_TIMEOUT` | Connection timeout for topology HTTP requests (seconds) | `3` |
@@ -256,6 +265,14 @@ python -m patio.app --host 127.0.0.1 --port 9091
 | `ROLE_NAME` | RBG role name | `None` |
 | `ROLE_INDEX` | RBG role index | `None` |
 | `HEARTBEAT_INTERVAL` | Topology heartbeat interval (seconds) | `30` |
+| `MOTOR_CONTROLLER_ENDPOINT` | Motor Controller management address for `TOPO_TYPE=motor-controller`; falls back to RBG DNS | `None` |
+| `MOTOR_CONTROLLER_SCHEME` | Management URL scheme used when the endpoint carries none | `http` |
+| `MOTOR_CONTROLLER_VERIFY` | CA bundle path for the Controller's management TLS, or `false` to skip verification | `true` |
+| `MOTOR_JOB_NAME` | Motor instance assembly key; supports `{group}`, `{role}`, `{index}` | `{group}-{role}` |
+| `MOTOR_MODEL_NAME` | Model name advertised to the Motor Controller; auto-detected from `/v1/models` when unset | `None` |
+| `MOTOR_STATE_FILE` | Path persisting the Controller-assigned instance id and endpoint ids | `/tmp/patio/motor-controller-state.json` |
+| `MOTOR_HEARTBEAT_INTERVAL` | Motor Controller heartbeat interval (seconds) | `3` |
+| `MOTOR_AGENT_CAPABILITIES` | Controller callbacks Patio declares; only `status` is implemented | `status` |
 | `EVENTS_CONFIG` | Path to the event callback configuration file | `None` |
 | `LIFECYCLE_SIGNAL_SOURCE` | How hook signals are read: `kubernetes` (API polling) or `file` (downwardAPI label file) | `kubernetes` |
 | `LIFECYCLE_SIGNAL_FILE` | Label file path for `LIFECYCLE_SIGNAL_SOURCE=file` | `/etc/patio/pod-labels` |
