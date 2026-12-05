@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 # @Author: zibai.gj
 import argparse
+import asyncio
 import json
 import os
 import signal
+import socket
 import sys
 import threading
 import time
@@ -16,6 +18,7 @@ from patio import envs
 from patio.application import PatioApplication, parse_worker_instance_info
 from patio.api.server_router import server_router
 from patio.api.lora_router import lora_router
+from patio.api.node_manager_router import node_manager_router
 from patio.config import DEFAULT_PATIO_PORT, EXCLUDE_ENDPOINTS, EXIT_EVENT
 from patio.logger import configure_logging, init_logger
 
@@ -35,6 +38,9 @@ app = FastAPI(title="Patio Server", debug=False)
 # add router
 app.include_router(server_router)
 app.include_router(lora_router)
+# Motor Controller agent callback. It is served for every topo type; the probe
+# answers False when no Motor Controller client installed one.
+app.include_router(node_manager_router)
 
 topo_client: GroupTopoClient = None
 patio_application: PatioApplication | None = None
@@ -81,7 +87,9 @@ def stop_topo_client_signal_handler(signal, frame):
     sys.exit(0)
 
 
-def run_topo_client(worker_instance_info: str) -> GroupTopoClient:
+def run_topo_client(
+    worker_instance_info: str, install_signal_handlers: bool = True
+) -> GroupTopoClient:
     logger = init_logger(__name__)
     logger.info("Starting Patio TopoClient...")
     logger.info(f"worker instance info: {worker_instance_info}")
@@ -116,8 +124,9 @@ def run_topo_client(worker_instance_info: str) -> GroupTopoClient:
         topo_client = create_topo_client(worker_dict["topo_type"], worker_info)
         topo_client.wait_engine_ready(worker_info)
         topo_client.register("", worker_info)
-        signal.signal(signal.SIGTERM, stop_topo_client_signal_handler)
-        signal.signal(signal.SIGINT, stop_topo_client_signal_handler)
+        if install_signal_handlers:
+            signal.signal(signal.SIGTERM, stop_topo_client_signal_handler)
+            signal.signal(signal.SIGINT, stop_topo_client_signal_handler)
 
         # Start a heartbeat thread to periodically re-register with the router,
         # ensuring workers automatically recover registration after a router restart.
@@ -176,6 +185,91 @@ def _configure_event_application(
     )
 
 
+def _is_motor_controller(worker_instance_info: str) -> bool:
+    """Whether this worker registers through the Motor Controller adopt path."""
+
+    try:
+        _, topo_type = parse_worker_instance_info(worker_instance_info)
+    except ValueError:
+        return False
+    return topo_type.lower().replace("_", "-") in (
+        "motor-controller",
+        "motorcontroller",
+    )
+
+
+def _wait_for_local_port(host: str, port: int, timeout: float = 30.0) -> bool:
+    """Wait until Patio's own HTTP port accepts connections."""
+
+    if host in ("", "0.0.0.0"):
+        target = "127.0.0.1"
+    elif host == "::":
+        target = "::1"
+    else:
+        target = host
+    family = socket.AF_INET6 if ":" in target else socket.AF_INET
+    address = (target, port, 0, 0) if family == socket.AF_INET6 else (target, port)
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.5)
+                if sock.connect_ex(address) == 0:
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.1)
+    return False
+
+
+def _configure_motor_topo_client(
+    worker_instance_info: str, host: str, port: int, logger
+) -> None:
+    """Adopt with the Motor Controller only after the agent port is listening.
+
+    The Controller probes ``GET /node-manager/status`` while assembling an
+    instance. Adopting before uvicorn binds the port would let that probe fail
+    and the Controller drop this Pod's node manager from the instance, so the
+    client starts in the lifespan startup instead of before ``uvicorn.run``.
+    """
+
+    @asynccontextmanager
+    async def motor_lifespan(_app: FastAPI):
+        async def _start_client():
+            if not await asyncio.to_thread(_wait_for_local_port, host, port):
+                logger.error(
+                    "agent port %s:%s did not open; skipping Motor Controller adoption",
+                    host,
+                    port,
+                )
+                return
+            try:
+                # Signal handlers can only be installed from the main thread;
+                # uvicorn owns SIGTERM/SIGINT and runs this lifespan shutdown.
+                await asyncio.to_thread(run_topo_client, worker_instance_info, False)
+            except SystemExit as exc:
+                logger.error("Motor Controller topology client exited: %s", exc.code)
+            except Exception:
+                logger.exception("failed to start Motor Controller topology client")
+
+        task = asyncio.create_task(_start_client(), name="patio-motor-adopt")
+        try:
+            yield
+        finally:
+            task.cancel()
+            # Tell an in-flight adopt/heartbeat to stop before stopping the
+            # process, so a cancelled startup thread cannot register after the
+            # agent port closes.
+            EXIT_EVENT.set()
+            client = topo_client
+            if client is not None:
+                await asyncio.to_thread(client.unregister)
+
+    app.router.lifespan_context = motor_lifespan
+    logger.info("Motor Controller adoption configured for the lifespan startup")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run patio runtime server")
     parser.add_argument(
@@ -228,7 +322,12 @@ def main():
             logger.error("Failed to configure event callbacks: %s", exc)
             sys.exit(1)
     elif args.instance_info:
-        run_topo_client(args.instance_info)
+        if _is_motor_controller(args.instance_info):
+            _configure_motor_topo_client(
+                args.instance_info, args.host, args.port, logger
+            )
+        else:
+            run_topo_client(args.instance_info)
 
     # Run the server
     try:
