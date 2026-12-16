@@ -30,6 +30,7 @@ from patio.topo.client.motor_controller_client import (
 )
 from patio.topo.factory import create_topo_client
 from patio.topo.status import (
+    clear_fatal_error,
     clear_status_probe,
     get_status_probe,
     set_status_probe,
@@ -63,6 +64,11 @@ _ENV_KEYS = (
     "MOTOR_STATUS_CACHE_TTL",
     "MOTOR_ADOPT_RETRY_TIMES",
     "MOTOR_ADOPT_RETRY_INTERVAL",
+    "MOTOR_ADOPT_BACKOFF_MAX",
+    "MOTOR_ABNORMAL_THRESHOLD",
+    "MOTOR_AGENT_TLS_CERTFILE",
+    "MOTOR_AGENT_TLS_KEYFILE",
+    "TOPO_TYPE",
     "TOPO_CONNECT_TIMEOUT",
     "TOPO_REGISTER_TIMEOUT",
     "TOPO_HEALTH_CHECK_TIMEOUT",
@@ -83,8 +89,10 @@ def motor_env(monkeypatch, tmp_path):
     monkeypatch.setenv("MOTOR_ADOPT_RETRY_INTERVAL", "0")
     reload(envs)
     clear_status_probe()
+    clear_fatal_error()
     yield
     clear_status_probe()
+    clear_fatal_error()
 
 
 def _response(status=200, payload=None, text=""):
@@ -383,19 +391,35 @@ def test_factory_creates_motor_controller_client():
 
 
 def test_factory_accepts_underscore_alias():
-    client = create_topo_client(
-        "MotorController", {"type": "decode", "model_name": "glm"}
-    )
+    for spelling in ("MotorController", "motor_controller"):
+        client = create_topo_client(
+            spelling, {"type": "decode", "model_name": "glm"}
+        )
+        assert isinstance(client, MotorControllerTopoClient)
 
-    assert isinstance(client, MotorControllerTopoClient)
 
-
-def test_is_motor_controller_detects_aliases():
+def test_is_motor_controller_detects_aliases(monkeypatch):
     from patio.app import _is_motor_controller
+
+    monkeypatch.setenv("TOPO_TYPE", "MotorController")
+    assert _is_motor_controller('{"data": {}}')
 
     assert _is_motor_controller('{"topo_type": "motor-controller", "data": {}}')
     assert _is_motor_controller('{"topo_type": "motor_controller", "data": {}}')
+    assert _is_motor_controller('{"topo_type": "MotorController", "data": {}}')
     assert not _is_motor_controller('{"topo_type": "sglang", "data": {}}')
+
+
+def test_events_config_rejects_every_motor_alias():
+    from patio.application import PatioApplication
+
+    for spelling in ("motor-controller", "motor_controller", "MotorController"):
+        with pytest.raises(ValueError, match="without --events-config"):
+            PatioApplication(
+                worker_info={"type": "prefill"},
+                topo_type=spelling,
+                events_config="events.yaml",
+            )
 
 
 def test_status_route_reports_false_without_probe():
@@ -629,6 +653,10 @@ def test_heartbeat_marks_unreachable_endpoint_abnormal(
     mock_get.return_value = _response(503)
     mock_post.reset_mock()
     mock_post.return_value = _response(200)
+    # First non-2xx after a normal baseline is debounced as a transient blip.
+    assert client.register("", {}) is True
+    assert mock_post.call_args.kwargs["json"]["status"] == {"3": "normal"}
+    # A second consecutive non-2xx is reported abnormal.
     assert client.register("", {}) is True
     assert mock_post.call_args.kwargs["json"]["status"] == {"3": "abnormal"}
 
@@ -689,3 +717,457 @@ def test_status_probe_caches_within_ttl(mock_get, monkeypatch):
     assert client.status_probe(relaxed=False) is True
     assert client.status_probe(relaxed=False) is True
     mock_get.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# review fixes: env parsing, naming, agent port, TLS, lifespan
+# ---------------------------------------------------------------------------
+
+
+def test_malformed_motor_numeric_env_does_not_break_import(monkeypatch):
+    monkeypatch.setenv("MOTOR_HEARTBEAT_INTERVAL", "not-a-number")
+    # Import must survive for other topo types (they import patio.envs):
+    # the value falls back to the numeric default with a warning.
+    reload(envs)
+    assert envs.MOTOR_HEARTBEAT_INTERVAL == 3.0
+    # ...but Motor client construction fails loudly, naming the variable,
+    # even though TOPO_TYPE does not name the Motor path here.
+    with pytest.raises(ValueError, match="MOTOR_HEARTBEAT_INTERVAL"):
+        _client(monkeypatch)
+
+
+def test_malformed_motor_numeric_env_fails_import_on_motor_path(monkeypatch):
+    monkeypatch.setenv("TOPO_TYPE", "motor-controller")
+    monkeypatch.setenv("MOTOR_HEARTBEAT_INTERVAL", "not-a-number")
+    with pytest.raises(ValueError, match="MOTOR_HEARTBEAT_INTERVAL"):
+        reload(envs)
+
+
+def test_topo_type_protocol_accepts_documented_spelling():
+    from patio.api.protocol import TopoInfoRequest
+
+    # Aliases canonicalize to MotorController instead of being rejected
+    # on /topo/* (the documented TOPO_TYPE spelling is motor-controller).
+    assert TopoInfoRequest(topo_type="motor-controller").topo_type == "MotorController"
+    assert TopoInfoRequest(topo_type="MotorController").topo_type == "MotorController"
+    assert TopoInfoRequest(topo_type="motor_controller").topo_type == "MotorController"
+    assert TopoInfoRequest(topo_type="sglang").topo_type == "SGLang"
+    with pytest.raises(Exception, match="Invalid topo_type"):
+        TopoInfoRequest(topo_type="motor")
+
+
+def test_agent_port_is_wired_to_listen_port(monkeypatch):
+    from patio.app import _prepare_motor_worker_info
+
+    prepared = _prepare_motor_worker_info({"type": "prefill"}, 18091)
+    assert prepared["agent_port"] == "18091"
+
+    with pytest.raises(ValueError, match="does not match --port"):
+        _prepare_motor_worker_info({"agent_port": "9091"}, 18091)
+
+    monkeypatch.setenv("MOTOR_AGENT_PORT", "9091")
+    reload(envs)
+    with pytest.raises(ValueError, match="does not match --port"):
+        _prepare_motor_worker_info({"type": "prefill"}, 18091)
+    assert _prepare_motor_worker_info({"type": "prefill"}, 9091)["agent_port"] == "9091"
+
+
+def test_configure_motor_client_is_eager_and_advertises_listen_port(monkeypatch):
+    import patio.app as app_module
+    from patio.logger import init_logger
+
+    original_lifespan = app_module.app.router.lifespan_context
+    try:
+        app_module._configure_motor_topo_client(
+            '{"topo_type": "motor-controller", "data": '
+            '{"type": "prefill", "model_name": "glm", "port": "8000"}}',
+            "0.0.0.0",
+            18091,
+            init_logger(__name__),
+        )
+        assert app_module.topo_client.agent_port == "18091"
+        assert get_status_probe() is app_module.topo_client._status_probe
+    finally:
+        if app_module.topo_client is not None:
+            app_module.topo_client.unregister()
+        app_module.topo_client = None
+        app_module.app.router.lifespan_context = original_lifespan
+
+
+def test_configure_motor_client_config_error_is_startup_failure(monkeypatch):
+    import patio.app as app_module
+    from patio.logger import init_logger
+
+    # device_num/parallel_config mismatch (item 15) and an under-specified
+    # derive-endpoints config (item 19) must raise at configure time, before
+    # uvicorn serves, not be swallowed inside the lifespan.
+    with pytest.raises(ValueError, match="devices per endpoint"):
+        app_module._configure_motor_topo_client(
+            '{"topo_type": "motor-controller", "data": {"type": "prefill",'
+            ' "model_name": "glm", "device_num": 3,'
+            ' "parallel_config": {"tp_size": 2}}}',
+            "0.0.0.0",
+            9091,
+            init_logger(__name__),
+        )
+    with pytest.raises(ValueError, match="derive_endpoints requires"):
+        app_module._configure_motor_topo_client(
+            '{"topo_type": "motor-controller", "data": {"type": "prefill",'
+            ' "model_name": "glm", "derive_endpoints": true}}',
+            "0.0.0.0",
+            9091,
+            init_logger(__name__),
+        )
+    with pytest.raises(ValueError, match="does not match --port"):
+        app_module._configure_motor_topo_client(
+            '{"topo_type": "motor-controller", "data": {"type": "prefill",'
+            ' "model_name": "glm", "agent_port": "9091"}}',
+            "0.0.0.0",
+            18091,
+            init_logger(__name__),
+        )
+
+
+def test_ssl_kwargs_require_a_pair_of_existing_files(tmp_path):
+    from patio.app import _resolve_ssl_kwargs
+
+    assert _resolve_ssl_kwargs("", "") == {}
+    with pytest.raises(
+        ValueError, match="MOTOR_AGENT_TLS_CERTFILE / MOTOR_AGENT_TLS_KEYFILE"
+    ):
+        _resolve_ssl_kwargs("cert.pem", "")
+    with pytest.raises(ValueError, match="not found"):
+        _resolve_ssl_kwargs(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    cert.write_text("cert")
+    key.write_text("key")
+    assert _resolve_ssl_kwargs(str(cert), str(key)) == {
+        "ssl_certfile": str(cert),
+        "ssl_keyfile": str(key),
+    }
+
+
+class _FakeMotorClient:
+    def __init__(self):
+        self.calls = []
+        self.exit_event_at_unregister = None
+
+    def wait_engine_ready(self, worker_info):
+        self.calls.append("wait_engine_ready")
+        return True
+
+    def register(self, url, worker_info):
+        self.calls.append("register")
+        return True
+
+    def unregister(self):
+        from patio.config import EXIT_EVENT
+
+        self.calls.append("unregister")
+        self.exit_event_at_unregister = EXIT_EVENT.is_set()
+        return True
+
+
+@pytest.mark.asyncio
+async def test_lifespan_defers_adopt_until_port_listens_and_unregisters_last(
+    monkeypatch,
+):
+    import asyncio
+    import threading
+
+    import patio.app as app_module
+    from patio.config import EXIT_EVENT
+    from patio.logger import init_logger
+
+    port_gate = threading.Event()
+    monkeypatch.setattr(
+        app_module,
+        "_wait_for_local_port",
+        lambda host, port: port_gate.wait(timeout=5),
+    )
+    monkeypatch.setattr(app_module, "_start_app_heartbeat", lambda *a: None)
+    client = _FakeMotorClient()
+    EXIT_EVENT.clear()
+    try:
+        async with app_module._motor_lifespan(
+            client, {"type": "prefill"}, "0.0.0.0", 9091, init_logger(__name__)
+        ):
+            await asyncio.sleep(0.1)
+            assert client.calls == []  # adopt deferred: port not listening yet
+            port_gate.set()
+            for _ in range(100):
+                if "register" in client.calls:
+                    break
+                await asyncio.sleep(0.01)
+            assert client.calls == ["wait_engine_ready", "register"]
+        assert client.calls[-1] == "unregister"
+        assert client.exit_event_at_unregister is True
+    finally:
+        port_gate.set()
+        EXIT_EVENT.clear()
+
+
+@pytest.mark.asyncio
+async def test_lifespan_port_never_opens_records_fatal_error(monkeypatch):
+    import asyncio
+
+    import patio.app as app_module
+    from patio.config import EXIT_EVENT
+    from patio.logger import init_logger
+    from patio.topo.status import get_fatal_error
+
+    monkeypatch.setattr(app_module, "_wait_for_local_port", lambda host, port: False)
+    client = _FakeMotorClient()
+    EXIT_EVENT.clear()
+    try:
+        async with app_module._motor_lifespan(
+            client, {"type": "prefill"}, "0.0.0.0", 9091, init_logger(__name__)
+        ):
+            await asyncio.sleep(0.1)
+            assert "register" not in client.calls
+            assert "did not open" in get_fatal_error()
+    finally:
+        EXIT_EVENT.clear()
+
+
+# ---------------------------------------------------------------------------
+# review fixes: adopt error handling
+# ---------------------------------------------------------------------------
+
+
+@patch("patio.topo.client.motor_controller_client.time.sleep")
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_adopt_503_retries_with_exponential_backoff(
+    mock_post, mock_get, mock_sleep, monkeypatch
+):
+    monkeypatch.setenv("MOTOR_ADOPT_RETRY_INTERVAL", "2")
+    monkeypatch.setenv("MOTOR_ADOPT_RETRY_TIMES", "4")
+    reload(envs)
+    mock_get.return_value = _response(200)
+    mock_post.side_effect = [
+        _response(503),
+        _response(503),
+        _response(503),
+        _response(200, _adopt_payload()),
+    ]
+
+    client = _client(monkeypatch)
+    assert client.register("", {}) is True
+    assert [call.args[0] for call in mock_sleep.call_args_list] == [2, 4, 8]
+
+
+@patch("patio.topo.client.motor_controller_client.time.sleep")
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_adopt_backoff_is_capped_by_env(mock_post, mock_get, mock_sleep, monkeypatch):
+    monkeypatch.setenv("MOTOR_ADOPT_RETRY_INTERVAL", "2")
+    monkeypatch.setenv("MOTOR_ADOPT_RETRY_TIMES", "4")
+    monkeypatch.setenv("MOTOR_ADOPT_BACKOFF_MAX", "3")
+    reload(envs)
+    mock_get.return_value = _response(200)
+    mock_post.side_effect = [
+        _response(503),
+        _response(503),
+        _response(503),
+        _response(200, _adopt_payload()),
+    ]
+
+    client = _client(monkeypatch)
+    assert client.register("", {}) is True
+    assert [call.args[0] for call in mock_sleep.call_args_list] == [2, 3, 3]
+
+
+@pytest.mark.parametrize("status", [404, 405])
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_adopt_old_controller_404_405_is_terminal(
+    mock_post, mock_get, monkeypatch, status
+):
+    mock_get.return_value = _response(200)
+    mock_post.return_value = _response(status, text="not found")
+
+    client = _client(monkeypatch)
+    assert client.register("", {}) is False
+    assert client._fatal_error is not None
+    assert client.register("", {}) is False
+    mock_post.assert_called_once()
+
+
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_adopt_409_without_identity_is_terminal(mock_post, mock_get, monkeypatch):
+    mock_get.return_value = _response(200)
+    mock_post.return_value = _response(409, text='{"detail": "topology_mismatch"}')
+
+    client = _client(monkeypatch)
+    assert (client.instance_id, client.endpoint_ids) == (None, None)
+    assert client.register("", {}) is False
+    assert "no persisted identity" in client._fatal_error
+    # The app heartbeat loop must not re-send the same adopt forever.
+    assert client.register("", {}) is False
+    mock_post.assert_called_once()
+
+
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_adopt_409_single_endpoint_retry_keeps_id_zero(
+    mock_post, mock_get, monkeypatch
+):
+    mock_get.return_value = _response(200)
+    mock_post.side_effect = [
+        _response(409, text='{"detail": "instance_id_conflict"}'),
+        _response(200, _adopt_payload(instance_id=8, ids=[0])),
+    ]
+
+    client = _client(
+        monkeypatch,
+        enable_multi_endpoints=False,
+        device_num=8,
+        parallel_config={"tp_size": 8},
+    )
+    assert client.register("", {}) is True
+    second = mock_post.call_args_list[1].kwargs["json"]
+    assert second["endpoints"] == [{"business_port": "8000", "id": 0}]
+    assert "instance_id" not in second
+
+
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_adopt_409_retry_reapplies_pinned_endpoint_ids(
+    mock_post, mock_get, monkeypatch
+):
+    monkeypatch.setenv("MOTOR_INSTANCE_ID", "3")
+    monkeypatch.setenv("MOTOR_ENDPOINT_IDS", "5")
+    reload(envs)
+    mock_get.return_value = _response(200)
+    mock_post.side_effect = [
+        _response(409, text='{"detail": "instance_id_conflict"}'),
+        _response(200, _adopt_payload(instance_id=8, ids=[5])),
+    ]
+
+    client = _client(monkeypatch)
+    assert client.register("", {}) is True
+    second = mock_post.call_args_list[1].kwargs["json"]
+    assert second["endpoints"] == [{"business_port": "8000", "id": 5}]
+    assert "instance_id" not in second
+
+
+# ---------------------------------------------------------------------------
+# review fixes: heartbeat status, derive-from-env, warnings, fatal signal
+# ---------------------------------------------------------------------------
+
+
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_heartbeat_forwards_initial_for_unreachable_engine(
+    mock_post, mock_get, monkeypatch
+):
+    mock_get.return_value = _response(200)
+    mock_post.return_value = _response(200, _adopt_payload(instance_id=7, ids=[3]))
+    client = _client(monkeypatch)
+    assert client.register("", {}) is True
+
+    mock_get.side_effect = requests.ConnectionError("refused")
+    mock_post.reset_mock()
+    mock_post.return_value = _response(200)
+    assert client.register("", {}) is True
+    assert mock_post.call_args.kwargs["json"]["status"] == {"3": "initial"}
+
+
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_abnormal_debounce_threshold_comes_from_env(
+    mock_post, mock_get, monkeypatch
+):
+    monkeypatch.setenv("MOTOR_ABNORMAL_THRESHOLD", "3")
+    reload(envs)
+    mock_get.return_value = _response(200)
+    mock_post.return_value = _response(200, _adopt_payload(instance_id=7, ids=[3]))
+    client = _client(monkeypatch)
+    assert client.register("", {}) is True
+
+    mock_get.return_value = _response(503)
+    mock_post.reset_mock()
+    mock_post.return_value = _response(200)
+    for _ in range(2):
+        assert client.register("", {}) is True
+        assert mock_post.call_args.kwargs["json"]["status"] == {"3": "normal"}
+    assert client.register("", {}) is True
+    assert mock_post.call_args.kwargs["json"]["status"] == {"3": "abnormal"}
+
+
+def test_derive_endpoints_from_env_only(monkeypatch):
+    monkeypatch.setenv("MOTOR_DERIVE_ENDPOINTS", "true")
+    monkeypatch.setenv("MOTOR_PARALLEL_CONFIG", '{"dp_size": 4, "tp_size": 4}')
+    monkeypatch.setenv("MOTOR_DEVICE_NUM", "8")
+    reload(envs)
+
+    assert get_worker_endpoints({}) == ["10.0.0.8:10000", "10.0.0.8:10002"]
+
+    client = _client(monkeypatch)
+    assert client.endpoints == ["10.0.0.8:10000", "10.0.0.8:10002"]
+    assert client.parallel_config["dp_size"] == 4
+    assert client.device_num == 8
+
+
+def test_ephemeral_state_file_and_missing_endpoint_ids_warn(monkeypatch, caplog):
+    monkeypatch.setenv("MOTOR_STATE_FILE", "/tmp/patio/motor-controller-state.json")
+    reload(envs)
+    with caplog.at_level("WARNING"):
+        _client(monkeypatch)
+    assert "emptyDir" in caplog.text
+    assert "MOTOR_ENDPOINT_IDS" in caplog.text
+
+
+def test_explicit_endpoint_ids_silence_replacement_warning(monkeypatch, caplog):
+    monkeypatch.setenv("MOTOR_ENDPOINT_IDS", "0")
+    reload(envs)
+    with caplog.at_level("WARNING"):
+        _client(monkeypatch)
+    assert "MOTOR_ENDPOINT_IDS unset" not in caplog.text
+
+
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_fatal_adopt_fails_health_ready_and_probe(
+    mock_post, mock_get, monkeypatch
+):
+    import asyncio
+
+    from patio.api.server_router import health, ready
+    from patio.topo.status import get_fatal_error
+
+    mock_get.return_value = _response(200)
+    mock_post.return_value = _response(400, text='{"detail": "invalid_topology"}')
+    client = _client(monkeypatch)
+    assert client.register("", {}) is False
+
+    assert get_fatal_error() is not None
+    assert client.status_probe(relaxed=True) is False
+    # /health 503 is the primary fatal signal; /ready is its alias.
+    assert asyncio.run(health()).status_code == 503
+    assert asyncio.run(ready()).status_code == 503
+
+
+@patch("patio.topo.client.motor_controller_client.requests.get")
+@patch("patio.topo.client.motor_controller_client.requests.post")
+def test_successful_adopt_clears_fatal_error(mock_post, mock_get, monkeypatch):
+    import asyncio
+
+    from patio.api.server_router import health, ready
+    from patio.topo.status import get_fatal_error, set_fatal_error
+
+    set_fatal_error("previous failure")
+    mock_get.return_value = _response(200)
+    mock_post.return_value = _response(200, _adopt_payload())
+    client = _client(monkeypatch)
+    # A fresh client instance clears the previous fatal...
+    assert get_fatal_error() is None
+    # ...and a successful adopt clears one recorded after construction.
+    set_fatal_error("previous failure")
+    assert client.register("", {}) is True
+    assert get_fatal_error() is None
+    assert asyncio.run(health()).status_code == 200
+    assert asyncio.run(ready()).status_code == 200

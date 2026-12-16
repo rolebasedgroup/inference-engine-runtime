@@ -5,9 +5,32 @@
 # @Author: zibai.gj
 # @Time  : 2025-03-07
 
+import logging
 import os
 
 from patio.config import DEFAULT_PATIO_PORT
+
+_logger = logging.getLogger(__name__)
+
+
+def _motor_number(name: str, default, cast):
+    """Parse a numeric ``MOTOR_*`` variable without breaking other topologies.
+
+    ``patio.envs`` is imported for every ``TOPO_TYPE``. Raising at import time
+    for a malformed Motor-only value would make an SGLang/vLLM deployment fail
+    because of an unrelated typo, so only the Motor Controller path fails hard.
+    """
+    raw = os.getenv(name)
+    if raw in (None, ""):
+        return default
+    try:
+        return cast(raw)
+    except (TypeError, ValueError):
+        topo = (os.getenv("TOPO_TYPE") or "").strip().lower().replace("_", "-")
+        if topo in ("motor-controller", "motorcontroller"):
+            raise ValueError(f"{name} must be a number, got {raw!r}")
+        _logger.warning("ignoring invalid %s=%r; using %r", name, raw, default)
+        return default
 
 # Inference Engine Config
 INFERENCE_ENGINE = os.getenv("INFERENCE_ENGINE", "sglang")
@@ -67,16 +90,24 @@ MOTOR_BASE_PORT = os.getenv("MOTOR_BASE_PORT")
 MOTOR_PORT_STEP = os.getenv("MOTOR_PORT_STEP")
 MOTOR_ENDPOINT_NUM = os.getenv("MOTOR_ENDPOINT_NUM")
 MOTOR_DERIVE_ENDPOINTS = os.getenv("MOTOR_DERIVE_ENDPOINTS")
-MOTOR_HEARTBEAT_INTERVAL = float(os.getenv("MOTOR_HEARTBEAT_INTERVAL", "3"))
-MOTOR_HEARTBEAT_TIMEOUT = float(os.getenv("MOTOR_HEARTBEAT_TIMEOUT", "5"))
-MOTOR_HEALTH_PROBE_TIMEOUT = float(os.getenv("MOTOR_HEALTH_PROBE_TIMEOUT", "3"))
-MOTOR_ADOPT_RETRY_TIMES = int(os.getenv("MOTOR_ADOPT_RETRY_TIMES", "3"))
-MOTOR_ADOPT_RETRY_INTERVAL = float(os.getenv("MOTOR_ADOPT_RETRY_INTERVAL", "2"))
-MOTOR_ASSEMBLE_RETRY_INTERVAL = float(
-    os.getenv("MOTOR_ASSEMBLE_RETRY_INTERVAL", "3")
-)
-MOTOR_STATUS_PROBE_TIMEOUT = float(os.getenv("MOTOR_STATUS_PROBE_TIMEOUT", "2"))
-MOTOR_STATUS_CACHE_TTL = float(os.getenv("MOTOR_STATUS_CACHE_TTL", "1"))
+MOTOR_HEARTBEAT_INTERVAL = _motor_number("MOTOR_HEARTBEAT_INTERVAL", 3.0, float)
+MOTOR_HEARTBEAT_TIMEOUT = _motor_number("MOTOR_HEARTBEAT_TIMEOUT", 5.0, float)
+MOTOR_HEALTH_PROBE_TIMEOUT = _motor_number("MOTOR_HEALTH_PROBE_TIMEOUT", 3.0, float)
+MOTOR_ADOPT_RETRY_TIMES = _motor_number("MOTOR_ADOPT_RETRY_TIMES", 3, int)
+MOTOR_ADOPT_RETRY_INTERVAL = _motor_number("MOTOR_ADOPT_RETRY_INTERVAL", 2.0, float)
+# 503 retries back off exponentially up to this cap (master/standby switchover).
+MOTOR_ADOPT_BACKOFF_MAX = _motor_number("MOTOR_ADOPT_BACKOFF_MAX", 30.0, float)
+MOTOR_ASSEMBLE_RETRY_INTERVAL = _motor_number("MOTOR_ASSEMBLE_RETRY_INTERVAL", 3.0, float)
+MOTOR_STATUS_PROBE_TIMEOUT = _motor_number("MOTOR_STATUS_PROBE_TIMEOUT", 2.0, float)
+MOTOR_STATUS_CACHE_TTL = _motor_number("MOTOR_STATUS_CACHE_TTL", 1.0, float)
+# Consecutive abnormal probes before the heartbeat reports ``abnormal``; the
+# interim value is ``initial`` so a single timeout does not flap the instance.
+MOTOR_ABNORMAL_THRESHOLD = _motor_number("MOTOR_ABNORMAL_THRESHOLD", 2, int)
+
+# The Controller probes the agent over the same scheme it uses for management
+# (upstream: mgmt_tls_config). Set both to serve /node-manager/status over TLS.
+MOTOR_AGENT_TLS_CERTFILE = os.getenv("MOTOR_AGENT_TLS_CERTFILE")
+MOTOR_AGENT_TLS_KEYFILE = os.getenv("MOTOR_AGENT_TLS_KEYFILE")
 
 # Patio config
 HEALTH_CHECK_INTERVAL = os.getenv("HEALTH_CHECK_INTERVAL", 300)

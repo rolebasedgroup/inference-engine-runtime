@@ -28,8 +28,11 @@ Lifecycle implemented here:
    2-5s) so a slow peer does not let the assembly time out.
 5. Once ``assembled``/``active``, send a heartbeat every 3s carrying one status
    per endpoint id. A 503 means the Controller restarted or dropped the
-   instance: adopt again. A 400 is a configuration conflict and stops the loop;
-   a 409 first retries once without a stale persisted identity, then stops.
+   instance: adopt again. A 400/401/403/404/405 is terminal and stops the
+   loop; a 409 first retries once without a stale persisted identity (when
+   there is one to drop), then stops. Terminal failures are exposed on
+   ``GET /health`` (503, with ``GET /ready`` as its readiness alias) so the
+   orchestrator does not see a ready Pod that will never adopt.
 6. On shutdown, stop heartbeating. The Controller marks the instance INACTIVE
    after its heartbeat timeout; there is no deregistration event on this path
    (`/controller/terminate_instance` is a recovery action, not a release).
@@ -60,7 +63,12 @@ from patio.config import DEFAULT_PATIO_PORT, EXIT_EVENT
 from patio.logger import init_logger
 from patio.topo import utils
 from patio.topo.client.base_topo_client import GroupTopoClient
-from patio.topo.status import clear_status_probe, set_status_probe
+from patio.topo.status import (
+    clear_fatal_error,
+    clear_status_probe,
+    set_fatal_error,
+    set_status_probe,
+)
 
 logger = init_logger(__name__)
 
@@ -99,6 +107,16 @@ DEFAULT_CONTROLLER_PORT = "1026"
 STATUS_NORMAL = "normal"
 STATUS_ABNORMAL = "abnormal"
 STATUS_INITIAL = "initial"
+
+# Adopt responses that retrying cannot fix: invalid topology (400), missing
+# credentials (401/403), and a Controller too old to serve adopt_instance
+# (404/405). All of these stop adoption permanently instead of looping.
+MOTOR_TERMINAL_ADOPT_STATUSES = (400, 401, 403, 404, 405)
+
+# The exponential adopt retry backoff cap (master/standby switchover) is
+# envs.MOTOR_ADOPT_BACKOFF_MAX; the consecutive non-2xx probes before a
+# heartbeat reports "abnormal" for a previously normal endpoint
+# (transient-blip debounce) is envs.MOTOR_ABNORMAL_THRESHOLD.
 
 # Adoption states returned by AdoptInstanceResponse.
 STATE_ASSEMBLING = "assembling"
@@ -302,15 +320,7 @@ def get_parallel_config(worker_info: dict, endpoint_count: int) -> dict:
     ``device_num``, so Motor can build a correct device -> rank mapping for
     hardware fault attribution.
     """
-    raw = worker_info.get("parallel_config")
-    if raw is None and envs.MOTOR_PARALLEL_CONFIG:
-        try:
-            raw = json.loads(envs.MOTOR_PARALLEL_CONFIG)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                "MOTOR_PARALLEL_CONFIG is not valid JSON: {}".format(exc)
-            )
-    config = dict(raw or {})
+    config = dict(_raw_parallel_config(worker_info) or {})
     known = {"dp_size", "pcp_size", "tp_size", "pp_size", "ep_size", "dp_master_port"}
     unknown = sorted(set(config) - known)
     if unknown:
@@ -356,13 +366,36 @@ def get_parallel_config(worker_info: dict, endpoint_count: int) -> dict:
             raise ValueError(
                 "device_num {} / {} endpoints = {} devices per endpoint, but "
                 "parallel_config implies local_world_size={}; set parallel_config.tp/pp/pcp "
-                "accordingly or omit device_num".format(
+                "accordingly or omit device_num. Note device_num must stay stable "
+                "across re-adopts: changing it changes parallel_config "
+                "(world_size/local_world_size), which the Controller rejects "
+                "with 409 topology_mismatch".format(
                     device_num, endpoint_count, derived, local_world_size
                 )
             )
         result["world_size"] = dp_size * local_world_size
         result["local_world_size"] = local_world_size
     return result
+
+
+def _raw_parallel_config(worker_info: dict) -> Optional[dict]:
+    """Return the unvalidated parallel_config from worker_info or the env.
+
+    Both ``get_parallel_config`` and the derive-endpoints branch read through
+    here so ``MOTOR_PARALLEL_CONFIG`` works in either place (an env-only
+    deployment must not need a matching ``data`` field).
+    """
+    raw = worker_info.get("parallel_config")
+    if raw is None and envs.MOTOR_PARALLEL_CONFIG:
+        try:
+            raw = json.loads(envs.MOTOR_PARALLEL_CONFIG)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                "MOTOR_PARALLEL_CONFIG is not valid JSON: {}".format(exc)
+            )
+    if raw is not None and not isinstance(raw, dict):
+        raise ValueError("parallel_config must be an object, got {!r}".format(raw))
+    return raw
 
 
 def get_device_num(worker_info: dict) -> int:
@@ -678,13 +711,17 @@ def get_worker_endpoints(worker_info: dict, pod_ip: Optional[str] = None) -> lis
         )
 
     if _derive_endpoints_enabled(worker_info):
-        parallel_config = worker_info.get("parallel_config") or {}
+        # Read the same sources as get_parallel_config()/get_device_num():
+        # MOTOR_PARALLEL_CONFIG and MOTOR_DEVICE_NUM must work on their own,
+        # without matching fields inside --instance-info.
+        parallel_config = _raw_parallel_config(worker_info) or {}
         dp_size = parallel_config.get("dp_size", worker_info.get("data_parallel_size"))
-        device_num = worker_info.get("device_num", worker_info.get("npu_num"))
-        if dp_size is None or device_num is None:
+        device_num = get_device_num(worker_info) or worker_info.get("npu_num")
+        if dp_size is None or not device_num:
             raise ValueError(
                 "derive_endpoints requires parallel_config.dp_size (or "
-                "data_parallel_size) and device_num (or npu_num)"
+                "data_parallel_size / MOTOR_PARALLEL_CONFIG) and device_num "
+                "(or npu_num / MOTOR_DEVICE_NUM)"
             )
         local_world_size = parallel_config.get("local_world_size")
         if local_world_size is None:
@@ -729,6 +766,40 @@ def _derive_endpoints_enabled(worker_info: dict) -> bool:
 # client
 # ---------------------------------------------------------------------------
 
+# Numeric MOTOR_* variables and their casts, mirroring envs._motor_number.
+_NUMERIC_MOTOR_ENV = (
+    ("MOTOR_HEARTBEAT_INTERVAL", float),
+    ("MOTOR_HEARTBEAT_TIMEOUT", float),
+    ("MOTOR_HEALTH_PROBE_TIMEOUT", float),
+    ("MOTOR_ADOPT_RETRY_TIMES", int),
+    ("MOTOR_ADOPT_RETRY_INTERVAL", float),
+    ("MOTOR_ADOPT_BACKOFF_MAX", float),
+    ("MOTOR_ASSEMBLE_RETRY_INTERVAL", float),
+    ("MOTOR_STATUS_PROBE_TIMEOUT", float),
+    ("MOTOR_STATUS_CACHE_TTL", float),
+    ("MOTOR_ABNORMAL_THRESHOLD", int),
+)
+
+
+def _validate_numeric_motor_env() -> None:
+    """Fail Motor client construction on a malformed numeric MOTOR_* value.
+
+    Import-time parsing (envs._motor_number) stays lenient for other topo
+    types; on the Motor path a typo is a startup error naming the variable,
+    never a silent default.
+    """
+    for name, cast in _NUMERIC_MOTOR_ENV:
+        raw = os.getenv(name)
+        if raw in (None, ""):
+            continue
+        try:
+            cast(raw)
+        except (TypeError, ValueError):
+            raise ValueError(
+                "{} must be a number, got {!r}".format(name, raw)
+            ) from None
+
+
 
 class MotorControllerTopoClient(GroupTopoClient):
     """Adopt this Pod's engine with the MindIE Motor Controller (RAS only).
@@ -739,6 +810,13 @@ class MotorControllerTopoClient(GroupTopoClient):
     """
 
     def __init__(self, worker_info: dict):
+        # Malformed numeric MOTOR_* values fail construction (startup),
+        # instead of crashing import for every topo type or surfacing
+        # mid-heartbeat. envs._motor_number only fails hard at import when
+        # TOPO_TYPE already names the Motor path; when the Motor path is
+        # selected via --instance-info instead, a typo would silently fall
+        # back to the default, so re-check the raw values here.
+        _validate_numeric_motor_env()
         self.worker_info = worker_info
         self.controller_endpoint = get_controller_endpoint(worker_info)
         self.controller_base_url = get_controller_base_url(worker_info)
@@ -757,7 +835,8 @@ class MotorControllerTopoClient(GroupTopoClient):
         self.enable_multi_endpoints = get_enable_multi_endpoints(worker_info)
         self.device_num = get_device_num(worker_info)
 
-        ids = get_endpoint_ids(worker_info)
+        explicit_ids = get_endpoint_ids(worker_info)
+        ids = explicit_ids
         if ids is not None and len(ids) != len(self.endpoints):
             raise ValueError(
                 "endpoint_ids has {} entries but {} endpoints were resolved".format(
@@ -782,6 +861,12 @@ class MotorControllerTopoClient(GroupTopoClient):
                     "device_num is required when enable_multi_endpoints=false"
                 )
         self.endpoint_ids: Optional[list[int]] = ids
+        # Ids the operator pinned explicitly. _clear_identity() re-applies
+        # them after dropping a stale Controller-assigned identity:
+        # silently dropping a pin would change the advertised topology.
+        self._pinned_endpoint_ids: Optional[list[int]] = (
+            list(explicit_ids) if explicit_ids is not None else None
+        )
 
         self.instance_id = get_instance_id(worker_info)
         self._model_name = envs.MOTOR_MODEL_NAME
@@ -794,12 +879,27 @@ class MotorControllerTopoClient(GroupTopoClient):
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._status_cache: Optional[tuple[float, bool, bool]] = None
+        self._heartbeat_abnormal_streak: dict[str, int] = {}
+        self._last_heartbeat_status: dict[str, str] = {}
 
         self._load_state()
+        self._warn_on_ephemeral_state_file()
+        if self.enable_multi_endpoints and self.endpoint_ids is None:
+            # Without explicit ids the Controller allocates them, and a
+            # replacement Pod (new pod_ip, persisted ids discarded) cannot
+            # report overlapping ids, so the Controller keeps the old Pod's
+            # record instead of cleaning it up via _stale_adopted_pod_ips.
+            logger.warning(
+                "no explicit endpoint ids (MOTOR_ENDPOINT_IDS unset): if this "
+                "Pod is replaced, the new Pod cannot report overlapping "
+                "endpoint ids and the Controller will keep the old Pod's "
+                "record; set MOTOR_ENDPOINT_IDS per Pod to enable cleanup"
+            )
         # Bound methods are created on every attribute access, so keep the exact
         # callable that gets installed; clear() compares identity to avoid
         # clearing a probe installed by a newer client instance.
         self._status_probe = self.status_probe
+        clear_fatal_error()
         set_status_probe(self._status_probe)
 
         logger.info(
@@ -910,13 +1010,17 @@ class MotorControllerTopoClient(GroupTopoClient):
         an unreachable endpoint as still starting and only reports False when an
         endpoint answered with a non-200 status.
         """
+        if self._fatal_error is not None:
+            return False
         now = time.monotonic()
         cached = self._status_cache
-        ttl = float(envs.MOTOR_STATUS_CACHE_TTL)
+        ttl = envs.MOTOR_STATUS_CACHE_TTL
         if cached is not None and now - cached[0] < ttl:
             return cached[1] if relaxed else cached[2]
 
-        states = self._probe_endpoints(envs.MOTOR_STATUS_PROBE_TIMEOUT)
+        states = self._probe_endpoints(
+            envs.MOTOR_STATUS_PROBE_TIMEOUT
+        )
         strict = all(state == STATUS_NORMAL for state in states.values())
         # Relaxed: no endpoint is abnormal. A still-starting endpoint (initial)
         # counts as recovering, matching the Controller's own probe contract.
@@ -954,13 +1058,26 @@ class MotorControllerTopoClient(GroupTopoClient):
 
         body = self._build_adopt_body(model_name)
         result, payload = self._post_adopt(body)
-        if result == "conflict" and (
-            self.instance_id is not None or self.endpoint_ids is not None
-        ):
+        if result == "conflict":
+            if not self._has_droppable_identity():
+                # Nothing stale to drop (typical first adopt): the conflict
+                # is a real topology/identity clash. Upstream requires
+                # stopping and reporting to the orchestrator, not retrying
+                # the same adopt from the app heartbeat loop forever.
+                self._fail_fatally(
+                    "adopt conflicted (409) with no persisted identity to "
+                    "drop; the Controller holds a different topology or "
+                    "registration for job_name={} pod_ip={} agent_port={}; "
+                    "stopping instead of retrying".format(
+                        self.job_name, self.pod_ip, self.agent_port
+                    )
+                )
+                return False
             # The persisted identity is stale: the Controller was reinstalled
             # and reassigned the id, or this Pod replaced another one. Retry
-            # once without any pinned identity so the Controller allocates a
-            # fresh one; a real topology conflict fails again immediately.
+            # once without the Controller-assigned identity (mandatory and
+            # operator-pinned endpoint ids are re-applied by
+            # _clear_identity); a real topology conflict fails again.
             logger.warning(
                 "adopt conflicted with the persisted identity (instance_id=%s, "
                 "endpoint_ids=%s); retrying without it",
@@ -1025,8 +1142,8 @@ class MotorControllerTopoClient(GroupTopoClient):
         return body
 
     def _post_adopt(self, body: dict) -> tuple[str, Optional[dict]]:
-        retry_times = int(envs.MOTOR_ADOPT_RETRY_TIMES)
-        interval = float(envs.MOTOR_ADOPT_RETRY_INTERVAL)
+        retry_times = envs.MOTOR_ADOPT_RETRY_TIMES
+        interval = envs.MOTOR_ADOPT_RETRY_INTERVAL
         url = "{}/controller/adopt_instance".format(self.controller_base_url)
         last_error: Optional[str] = None
 
@@ -1051,7 +1168,7 @@ class MotorControllerTopoClient(GroupTopoClient):
                     "adopt attempt %d/%d failed: %s", attempt + 1, retry_times, exc
                 )
                 if attempt + 1 < retry_times:
-                    time.sleep(interval)
+                    time.sleep(self._adopt_retry_delay(interval, attempt))
                 continue
 
             if 200 <= resp.status_code < 300:
@@ -1064,9 +1181,10 @@ class MotorControllerTopoClient(GroupTopoClient):
                     return "fatal", None
                 return "ok", payload
 
-            if resp.status_code in (400, 401, 403):
-                # Invalid configuration or missing credentials: a retry cannot
-                # succeed and only delays the operator's fix.
+            if resp.status_code in MOTOR_TERMINAL_ADOPT_STATUSES:
+                # Invalid configuration, missing credentials, or a Controller
+                # without adopt_instance (404/405): a retry cannot succeed
+                # and only delays the operator's fix.
                 self._fail_fatally(
                     "adopt rejected: status={} body={}".format(
                         resp.status_code, resp.text[:500]
@@ -1088,10 +1206,41 @@ class MotorControllerTopoClient(GroupTopoClient):
                 "adopt attempt %d/%d failed: %s", attempt + 1, retry_times, last_error
             )
             if attempt + 1 < retry_times:
-                time.sleep(interval)
+                time.sleep(self._adopt_retry_delay(interval, attempt))
 
         logger.error("failed to adopt instance %s: %s", self.job_name, last_error)
         return "retry", None
+
+    @staticmethod
+    def _adopt_retry_delay(interval: float, attempt: int) -> float:
+        """Exponential backoff between adopt attempts.
+
+        A 503 during Controller master/standby switchover must back off
+        exponentially (upstream error-code table) instead of hammering the
+        new master at a fixed interval; the cap keeps recovery bounded.
+        """
+        return min(
+            interval * (2 ** attempt),
+            max(interval, envs.MOTOR_ADOPT_BACKOFF_MAX),
+        )
+
+    def _mandatory_endpoint_ids(self) -> Optional[list[int]]:
+        """Endpoint ids that must be sent on every adopt, conflict or not."""
+        if not self.enable_multi_endpoints:
+            return [0]
+        if self._pinned_endpoint_ids is not None:
+            return list(self._pinned_endpoint_ids)
+        return None
+
+    def _has_droppable_identity(self) -> bool:
+        """Whether a 409 gets one retry without the assigned identity.
+
+        Any identity at all (assigned instance id, assigned/pinned/mandatory
+        endpoint ids) earns the single retry, with mandatory and pinned ids
+        re-applied so the retry stays well-formed. With no identity at all
+        there is nothing to drop and the conflict is terminal.
+        """
+        return self.instance_id is not None or self.endpoint_ids is not None
 
     def _apply_adopt_response(self, payload: dict) -> None:
         instance_id = payload.get("instance_id")
@@ -1140,6 +1289,12 @@ class MotorControllerTopoClient(GroupTopoClient):
 
         self._state = payload.get("state")
         self._adopted = True
+        clear_fatal_error()
+        # Adoption required every endpoint normal, so that is the baseline
+        # the abnormal debounce measures from.
+        for address in self.endpoints:
+            self._last_heartbeat_status[address] = STATUS_NORMAL
+            self._heartbeat_abnormal_streak[address] = 0
         self._persist_state()
         logger.info(
             "adopted instance %s (id=%s) state=%s endpoints=%s already_managed=%s",
@@ -1158,13 +1313,13 @@ class MotorControllerTopoClient(GroupTopoClient):
         if not self._adopted or self.instance_id is None or self.endpoint_ids is None:
             return "re_register"
 
-        states = self._probe_endpoints(envs.MOTOR_HEALTH_PROBE_TIMEOUT)
+        states = self._probe_endpoints(
+            envs.MOTOR_HEALTH_PROBE_TIMEOUT
+        )
         status = {}
         for address, endpoint_id in zip(self.endpoints, self.endpoint_ids):
             state = states.get(address, STATUS_ABNORMAL)
-            status[str(endpoint_id)] = (
-                STATUS_NORMAL if state == STATUS_NORMAL else STATUS_ABNORMAL
-            )
+            status[str(endpoint_id)] = self._heartbeat_status(address, state)
 
         body = {
             "job_name": self.job_name,
@@ -1202,6 +1357,35 @@ class MotorControllerTopoClient(GroupTopoClient):
         )
         return "error"
 
+    def _heartbeat_status(self, address: str, state: str) -> str:
+        """Map a probe result to the heartbeat status for one endpoint.
+
+        ``initial`` (connection failure: engine still starting, or a
+        transient DNS/timeout blip) is forwarded as-is instead of being
+        collapsed into ``abnormal``; upstream treats it as still starting.
+        ``abnormal`` is reserved for a real non-2xx answer, debounced by
+        envs.MOTOR_ABNORMAL_THRESHOLD consecutive probes when the endpoint
+        was previously reported normal.
+        """
+        if state == STATUS_NORMAL:
+            self._heartbeat_abnormal_streak[address] = 0
+            reported = STATUS_NORMAL
+        elif state == STATUS_INITIAL:
+            self._heartbeat_abnormal_streak[address] = 0
+            reported = STATUS_INITIAL
+        else:
+            streak = self._heartbeat_abnormal_streak.get(address, 0) + 1
+            self._heartbeat_abnormal_streak[address] = streak
+            if (
+                streak < max(1, envs.MOTOR_ABNORMAL_THRESHOLD)
+                and self._last_heartbeat_status.get(address) == STATUS_NORMAL
+            ):
+                reported = STATUS_NORMAL
+            else:
+                reported = STATUS_ABNORMAL
+        self._last_heartbeat_status[address] = reported
+        return reported
+
     def _ensure_worker(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
@@ -1216,7 +1400,7 @@ class MotorControllerTopoClient(GroupTopoClient):
         )
 
     def _heartbeat_loop(self) -> None:
-        interval = float(envs.MOTOR_HEARTBEAT_INTERVAL)
+        interval = envs.MOTOR_HEARTBEAT_INTERVAL
         while not self._stop_event.is_set() and not EXIT_EVENT.is_set():
             if self._fatal_error is not None:
                 logger.error("stopping heartbeat loop: %s", self._fatal_error)
@@ -1225,23 +1409,23 @@ class MotorControllerTopoClient(GroupTopoClient):
             try:
                 if not self._adopted:
                     self._adopt_once()
-                    interval = float(envs.MOTOR_ASSEMBLE_RETRY_INTERVAL)
+                    interval = envs.MOTOR_ASSEMBLE_RETRY_INTERVAL
                 elif self._state == STATE_ASSEMBLING:
                     # The Controller's assembly timeout follows the last accepted
                     # adopt, so a slow peer Pod must be covered by repeated adopts.
                     self._adopt_once()
-                    interval = float(envs.MOTOR_ASSEMBLE_RETRY_INTERVAL)
+                    interval = envs.MOTOR_ASSEMBLE_RETRY_INTERVAL
                 else:
                     result = self._heartbeat_once()
                     if result in ("re_register", "mismatch"):
                         self._adopted = False
                         self._adopt_once()
-                    interval = float(envs.MOTOR_HEARTBEAT_INTERVAL)
+                    interval = envs.MOTOR_HEARTBEAT_INTERVAL
             except Exception:
                 # Transient failures (DNS hiccup, malformed Controller reply)
                 # must not kill the only heartbeat thread.
                 logger.exception("Motor Controller heartbeat iteration failed")
-                interval = float(envs.MOTOR_HEARTBEAT_INTERVAL)
+                interval = envs.MOTOR_HEARTBEAT_INTERVAL
 
             if self._stop_event.wait(timeout=max(0.1, interval)):
                 return
@@ -1312,9 +1496,14 @@ class MotorControllerTopoClient(GroupTopoClient):
     # ------------------------------------------------------------------
 
     def _clear_identity(self) -> None:
-        """Drop a Controller-assigned identity that no longer applies."""
+        """Drop a Controller-assigned identity that no longer applies.
+
+        Mandatory ids are restored immediately: single-endpoint mode must
+        keep sending id=0 (omitting it makes the retry a 400), and
+        operator-pinned MOTOR_ENDPOINT_IDS must not be dropped silently.
+        """
         self.instance_id = None
-        self.endpoint_ids = None
+        self.endpoint_ids = self._mandatory_endpoint_ids()
         path = self._state_path
         if not path:
             return
@@ -1338,7 +1527,18 @@ class MotorControllerTopoClient(GroupTopoClient):
             return
         if state.get("job_name") != self.job_name or state.get("pod_ip") != self.pod_ip:
             # A different instance or a replaced Pod: the stored identity is not
-            # ours and reusing it would collide with the live record.
+            # ours and reusing it would collide with the live record. A
+            # replacement Pod also cannot reuse the stored endpoint ids, so
+            # without explicit MOTOR_ENDPOINT_IDS the Controller cannot clean
+            # up the old Pod's record (see the construction warning).
+            logger.warning(
+                "ignoring persisted Motor identity for job_name=%s pod_ip=%s "
+                "(this Pod: job_name=%s pod_ip=%s)",
+                state.get("job_name"),
+                state.get("pod_ip"),
+                self.job_name,
+                self.pod_ip,
+            )
             return
         instance_id = state.get("instance_id")
         endpoint_ids = state.get("endpoint_ids")
@@ -1373,8 +1573,24 @@ class MotorControllerTopoClient(GroupTopoClient):
         except OSError as exc:
             logger.warning("failed to persist Motor state to %s: %s", path, exc)
 
+    def _warn_on_ephemeral_state_file(self) -> None:
+        """Warn when the identity file cannot survive a container restart."""
+        path = self._state_path
+        if path and os.path.abspath(path).startswith("/tmp/"):
+            logger.warning(
+                "MOTOR_STATE_FILE=%s is under /tmp and will not survive a "
+                "container restart, losing the persisted instance/endpoint "
+                "identity that makes re-adoption idempotent; mount an "
+                "emptyDir (or PVC) volume and point MOTOR_STATE_FILE at it",
+                path,
+            )
+
     def _fail_fatally(self, message: str) -> None:
         self._fatal_error = message
+        # Surface the failure on GET /health (503; /ready is its readiness
+        # alias) and the status probe (false): fail-fast must be visible to
+        # the orchestrator, not only to whoever reads the logs.
+        set_fatal_error(message)
         logger.error(
             "Motor Controller adoption is permanently rejected: %s", message
         )

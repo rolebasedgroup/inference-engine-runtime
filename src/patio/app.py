@@ -19,7 +19,13 @@ from patio.application import PatioApplication, parse_worker_instance_info
 from patio.api.server_router import server_router
 from patio.api.lora_router import lora_router
 from patio.api.node_manager_router import node_manager_router
-from patio.config import DEFAULT_PATIO_PORT, EXCLUDE_ENDPOINTS, EXIT_EVENT
+from patio.config import (
+    DEFAULT_PATIO_PORT,
+    EXCLUDE_ENDPOINTS,
+    EXIT_EVENT,
+    MotorController,
+    canonical_topo_type,
+)
 from patio.logger import configure_logging, init_logger
 
 from patio.metrics.engine_collector import EngineCollector
@@ -32,6 +38,7 @@ from fastapi import FastAPI, Request
 import uvicorn
 
 from patio.topo.factory import create_topo_client
+from patio.topo.status import set_fatal_error
 
 app = FastAPI(title="Patio Server", debug=False)
 
@@ -128,27 +135,33 @@ def run_topo_client(
             signal.signal(signal.SIGTERM, stop_topo_client_signal_handler)
             signal.signal(signal.SIGINT, stop_topo_client_signal_handler)
 
-        # Start a heartbeat thread to periodically re-register with the router,
-        # ensuring workers automatically recover registration after a router restart.
-        def _heartbeat_loop():
-            interval = int(envs.HEARTBEAT_INTERVAL)
-            while not EXIT_EVENT.wait(timeout=interval):
-                try:
-                    topo_client.register("", worker_info)
-                    logger.debug("heartbeat register ok")
-                except Exception as e:
-                    logger.warning(f"heartbeat register failed: {e}")
-
-        t = threading.Thread(
-            target=_heartbeat_loop, daemon=True, name="patio-heartbeat"
-        )
-        t.start()
-        logger.info(f"heartbeat thread started, interval={envs.HEARTBEAT_INTERVAL}s")
+        _start_app_heartbeat(topo_client, worker_info, logger)
 
         return topo_client
     except Exception as e:
         logger.error(f"Failed to start Patio TopoClient: {e}")
         sys.exit(1)
+
+
+def _start_app_heartbeat(client, worker_info: dict, logger) -> None:
+    """Periodically re-register so a router/Controller restart recovers.
+
+    For the Motor client register() is adopt-or-heartbeat and becomes a
+    no-op once its internal worker thread owns heartbeats.
+    """
+
+    def _heartbeat_loop():
+        interval = int(envs.HEARTBEAT_INTERVAL)
+        while not EXIT_EVENT.wait(timeout=interval):
+            try:
+                client.register("", worker_info)
+                logger.debug("heartbeat register ok")
+            except Exception as e:
+                logger.warning(f"heartbeat register failed: {e}")
+
+    t = threading.Thread(target=_heartbeat_loop, daemon=True, name="patio-heartbeat")
+    t.start()
+    logger.info(f"heartbeat thread started, interval={envs.HEARTBEAT_INTERVAL}s")
 
 
 def _configure_event_application(
@@ -192,10 +205,7 @@ def _is_motor_controller(worker_instance_info: str) -> bool:
         _, topo_type = parse_worker_instance_info(worker_instance_info)
     except ValueError:
         return False
-    return topo_type.lower().replace("_", "-") in (
-        "motor-controller",
-        "motorcontroller",
-    )
+    return canonical_topo_type(topo_type) == MotorController
 
 
 def _wait_for_local_port(host: str, port: int, timeout: float = 30.0) -> bool:
@@ -223,51 +233,118 @@ def _wait_for_local_port(host: str, port: int, timeout: float = 30.0) -> bool:
     return False
 
 
-def _configure_motor_topo_client(
-    worker_instance_info: str, host: str, port: int, logger
-) -> None:
-    """Adopt with the Motor Controller only after the agent port is listening.
+def _prepare_motor_worker_info(worker_info: dict, agent_port: int) -> dict:
+    """Wire the advertised agent_port to the port Patio actually listens on.
+
+    The Controller probes ``pod_ip:agent_port``; advertising a different
+    port than ``--port`` gets this Pod dropped from the instance. An
+    explicitly configured port that disagrees is a startup error, an
+    unset one inherits ``--port``.
+    """
+    prepared = dict(worker_info)
+    configured = prepared.get("agent_port") or envs.MOTOR_AGENT_PORT
+    if configured is not None and str(configured).strip() != str(agent_port):
+        raise ValueError(
+            "agent_port {!r} (instance info / MOTOR_AGENT_PORT) does not match "
+            "--port {}; the Controller would probe a port Patio is not "
+            "listening on".format(configured, agent_port)
+        )
+    prepared["agent_port"] = str(agent_port)
+    return prepared
+
+
+def _start_motor_client(client, worker_info: dict, logger) -> None:
+    """Wait for the engine, adopt, and start the app-level heartbeat."""
+    client.wait_engine_ready(worker_info)
+    client.register("", worker_info)
+    _start_app_heartbeat(client, worker_info, logger)
+
+
+@asynccontextmanager
+async def _motor_lifespan(client, worker_info: dict, host: str, port: int, logger):
+    """Adopt only after the agent port is listening; unregister on shutdown.
 
     The Controller probes ``GET /node-manager/status`` while assembling an
-    instance. Adopting before uvicorn binds the port would let that probe fail
-    and the Controller drop this Pod's node manager from the instance, so the
-    client starts in the lifespan startup instead of before ``uvicorn.run``.
+    instance. Adopting before uvicorn binds the port would let that probe
+    fail and the Controller drop this Pod's node manager from the instance.
     """
 
-    @asynccontextmanager
-    async def motor_lifespan(_app: FastAPI):
-        async def _start_client():
-            if not await asyncio.to_thread(_wait_for_local_port, host, port):
-                logger.error(
-                    "agent port %s:%s did not open; skipping Motor Controller adoption",
-                    host,
-                    port,
-                )
-                return
-            try:
-                # Signal handlers can only be installed from the main thread;
-                # uvicorn owns SIGTERM/SIGINT and runs this lifespan shutdown.
-                await asyncio.to_thread(run_topo_client, worker_instance_info, False)
-            except SystemExit as exc:
-                logger.error("Motor Controller topology client exited: %s", exc.code)
-            except Exception:
-                logger.exception("failed to start Motor Controller topology client")
-
-        task = asyncio.create_task(_start_client(), name="patio-motor-adopt")
+    async def _start_client():
+        if not await asyncio.to_thread(_wait_for_local_port, host, port):
+            message = (
+                "agent port {}:{} did not open; Motor Controller adoption "
+                "skipped".format(host, port)
+            )
+            logger.error(message)
+            set_fatal_error(message)
+            return
         try:
-            yield
-        finally:
-            task.cancel()
-            # Tell an in-flight adopt/heartbeat to stop before stopping the
-            # process, so a cancelled startup thread cannot register after the
-            # agent port closes.
-            EXIT_EVENT.set()
-            client = topo_client
-            if client is not None:
-                await asyncio.to_thread(client.unregister)
+            # Signal handlers can only be installed from the main thread;
+            # uvicorn owns SIGTERM/SIGINT and runs this lifespan shutdown.
+            await asyncio.to_thread(_start_motor_client, client, worker_info, logger)
+        except Exception as exc:
+            logger.exception("failed to start Motor Controller topology client")
+            set_fatal_error(
+                "Motor Controller topology client failed to start: {}".format(exc)
+            )
 
-    app.router.lifespan_context = motor_lifespan
+    task = asyncio.create_task(_start_client(), name="patio-motor-adopt")
+    try:
+        yield
+    finally:
+        task.cancel()
+        # Tell an in-flight adopt/heartbeat to stop before stopping the
+        # process, so a cancelled startup thread cannot register after the
+        # agent port closes.
+        EXIT_EVENT.set()
+        await asyncio.to_thread(client.unregister)
+
+
+def _configure_motor_topo_client(
+    worker_instance_info: str, host: str, port: int, logger, ssl_enabled: bool = False
+) -> None:
+    """Construct the Motor client eagerly; adopt in the lifespan.
+
+    Construction validates the whole configuration (endpoints,
+    parallel_config/device_num, derive-endpoints sources, numeric MOTOR_*
+    values, agent_port vs --port) before uvicorn starts, so a config error
+    is a startup failure the orchestrator can see instead of a Pod that
+    serves HTTP, reports unhealthy and never adopts. Only the adopt itself
+    is deferred until the agent port is listening.
+    """
+    worker_info, _ = parse_worker_instance_info(worker_instance_info)
+    worker_info = _prepare_motor_worker_info(worker_info, port)
+
+    global topo_client
+    topo_client = create_topo_client(MotorController, worker_info)
+
+    if topo_client.controller_base_url.startswith("https://") and not ssl_enabled:
+        logger.warning(
+            "Controller management endpoint is https but the agent port "
+            "serves plain HTTP; if the Controller's mgmt_tls_config requires "
+            "HTTPS callbacks, its /node-manager/status probe cannot succeed. "
+            "Pass --ssl-certfile/--ssl-keyfile to serve the agent port over TLS"
+        )
+
+    app.router.lifespan_context = lambda _app: _motor_lifespan(
+        topo_client, worker_info, host, port, logger
+    )
     logger.info("Motor Controller adoption configured for the lifespan startup")
+
+
+def _resolve_ssl_kwargs(certfile: str, keyfile: str) -> dict:
+    """Validate agent-port TLS settings and return uvicorn ssl kwargs."""
+    if bool(certfile) != bool(keyfile):
+        raise ValueError(
+            "--ssl-certfile and --ssl-keyfile must be set together "
+            "(or MOTOR_AGENT_TLS_CERTFILE / MOTOR_AGENT_TLS_KEYFILE)"
+        )
+    if not certfile:
+        return {}
+    for label, path in (("ssl certfile", certfile), ("ssl keyfile", keyfile)):
+        if not os.path.isfile(path):
+            raise ValueError("{} not found: {}".format(label, path))
+    return {"ssl_certfile": certfile, "ssl_keyfile": keyfile}
 
 
 def main():
@@ -283,6 +360,18 @@ def main():
         "--port", type=int, default=DEFAULT_PATIO_PORT, help="Port to listen on"
     )
     parser.add_argument("--instance-info", type=str, default="", help="instance info")
+    parser.add_argument(
+        "--ssl-certfile",
+        type=str,
+        default=os.getenv("MOTOR_AGENT_TLS_CERTFILE", ""),
+        help="TLS certificate for the agent port (Controller mgmt TLS callbacks)",
+    )
+    parser.add_argument(
+        "--ssl-keyfile",
+        type=str,
+        default=os.getenv("MOTOR_AGENT_TLS_KEYFILE", ""),
+        help="TLS private key for the agent port",
+    )
     parser.add_argument(
         "--events-config",
         type=str,
@@ -313,6 +402,12 @@ def main():
         )
         sys.exit(1)
 
+    try:
+        ssl_kwargs = _resolve_ssl_kwargs(args.ssl_certfile, args.ssl_keyfile)
+    except ValueError as exc:
+        logger.error("Invalid TLS configuration: %s", exc)
+        sys.exit(1)
+
     _init_metrics(args.scrape_engine_metrics)
 
     if args.instance_info and args.events_config:
@@ -323,9 +418,22 @@ def main():
             sys.exit(1)
     elif args.instance_info:
         if _is_motor_controller(args.instance_info):
-            _configure_motor_topo_client(
-                args.instance_info, args.host, args.port, logger
-            )
+            try:
+                _configure_motor_topo_client(
+                    args.instance_info,
+                    args.host,
+                    args.port,
+                    logger,
+                    ssl_enabled=bool(ssl_kwargs),
+                )
+            except Exception as exc:
+                # Configuration errors are startup failures: exiting lets
+                # the orchestrator surface them (CrashLoopBackOff) instead
+                # of a healthy-looking Pod that never adopts.
+                logger.error(
+                    "Failed to configure Motor Controller topology client: %s", exc
+                )
+                sys.exit(1)
         else:
             run_topo_client(args.instance_info)
 
@@ -337,6 +445,7 @@ def main():
             port=args.port,
             reload=False,
             timeout_graceful_shutdown=10,
+            **ssl_kwargs,
         )
     except KeyboardInterrupt:
         logger.info("Server stopped by user")

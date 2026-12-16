@@ -121,10 +121,17 @@ rather than a duplicate instance.
 
 | Response | Action |
 | --- | --- |
-| `409` | Clear persisted identity, retry once; fail fast if it conflicts again. |
-| `400` / `401` / `403` | Fail fast (config or credential error, retrying cannot help). |
-| `503` on heartbeat | Identity is gone; surface it so adoption can restart. |
-| `500` on heartbeat | Endpoint set diverged from adoption; treated as a bug, fail fast. |
+| `409` on adopt | Clear the Controller-assigned identity (mandatory/pinned endpoint ids are re-applied), retry once; fail fast if it conflicts again, or immediately when there is no identity to drop. |
+| `400` / `401` / `403` / `404` / `405` on adopt | Fail fast (config/credential error, or a Controller without `adopt_instance`; retrying cannot help). Adopt transport retries back off exponentially. |
+| `503` on heartbeat | Identity is gone; re-adopt. |
+| `500` on heartbeat | Endpoint set diverged from adoption; re-adopt to reconcile (same as the implementation and `doc/motor_controller_registration.md`). |
+
+Terminal failures are exposed on `GET /health` (503; `GET /ready` is the
+same fatal signal's readiness alias) and the status probe
+(`false`), and Motor configuration is validated before the HTTP server
+starts, so a config error is a startup failure rather than a
+healthy-looking Pod that never adopts. The advertised `agent_port` is
+wired to `--port`; a mismatching explicit value is a startup error.
 
 **Endpoint selection.** One endpoint is the default (TP/PP/EP and internal-LB DP expose a
 single API server). A DP group is opt-in via `MOTOR_INSTANCE_ENDPOINTS` or derived from
@@ -150,18 +157,18 @@ All knobs use the `MOTOR_*` prefix (`src/patio/envs.py`):
 | `MOTOR_CONTROLLER_SCHEME` / `MOTOR_CONTROLLER_VERIFY` | `http` / — | TLS scheme and CA bundle / `false`. |
 | `MOTOR_JOB_NAME` | `{group}-{role}` | Assembly key; replicas of one role must differ. |
 | `MOTOR_MODEL_NAME` / `MOTOR_ENGINE_TYPE` | auto / `vllm` | Model identity; `external` only supports vllm. |
-| `MOTOR_AGENT_PORT` | `9091` | Patio's own HTTP port. |
+| `MOTOR_AGENT_PORT` | `--port` value | Patio's own HTTP port; must equal `--port` when set. `--ssl-certfile`/`--ssl-keyfile` serve it over TLS for mgmt-TLS callbacks. |
 | `MOTOR_AGENT_CAPABILITIES` | `status` | Must stay `status`-only. |
 | `MOTOR_PARALLEL_CONFIG` | auto | `dp_size` must be the group total for cross-pod DP. |
 | `MOTOR_NNODES` / `MOTOR_NODE_RANK` | `1` / `0` | Multi-node engine layout. |
 | `MOTOR_ENABLE_MULTI_ENDPOINTS` | `true` | `false` requires a single `id=0` endpoint. |
 | `MOTOR_INSTANCE_ENDPOINTS` / `MOTOR_BASE_PORT` / `MOTOR_DERIVE_ENDPOINTS` | — | Explicit or derived DP endpoint group. |
-| `MOTOR_STATE_FILE` | `/tmp/patio/motor-controller-state.json` | Persisted identity. |
+| `MOTOR_STATE_FILE` | `/tmp/patio/motor-controller-state.json` | Persisted identity; mount emptyDir/PVC and point it there — the `/tmp` default warns at startup and does not survive a container restart. |
 | `MOTOR_HEARTBEAT_INTERVAL` | `3` | Heartbeat period (Controller's timeout is tight). |
 
 ### Compatibility
 
-- New `TOPO_TYPE` value; existing `sglang`, `vllm`, `motor` paths are untouched.
+- New `TOPO_TYPE` value (`motor-controller` as documented; canonical spelling `MotorController`, aliases `motor-controller` / `motor_controller` / `MotorController` all accepted and canonicalized); existing `sglang` and `vllm` paths are untouched. There is no separate `motor` path.
 - New environment variables only; no existing variable changes meaning.
 - Requires a Controller that implements `adopt_instance` (MindIE-Motor#1606 or later).
   Older Controllers reject the endpoint, and Patio fails fast at startup.
@@ -190,10 +197,12 @@ All knobs use the `MOTOR_*` prefix (`src/patio/envs.py`):
 
 ## Test Plan
 
-- Mock tests: `tests/mock_tests/test_motor_controller_client.py` — 52 cases covering
-  config parsing, endpoint construction (IPv4/DNS/IPv6), adopt retry and error branches,
-  heartbeat, and status probe.
-- Full suite: `PYTHONPATH=src pytest tests/mock_tests -q` → 184 passed.
+- Mock tests: `tests/mock_tests/test_motor_controller_client.py` — 72 cases covering
+  config parsing, endpoint construction (IPv4/DNS/IPv6), adopt retry/backoff and error
+  branches, heartbeat status mapping, status probe, lifespan adopt deferral and shutdown
+  ordering, agent-port wiring, TLS settings, and fatal-error signalling
+  (`/health` 503, `/ready` alias).
+- Full suite: `PYTHONPATH=src pytest tests/mock_tests -q` → 204 passed.
 - End-to-end smoke: start with `TOPO_TYPE=motor-controller`, confirm
   `GET /node-manager/status` returns 200, and confirm `SIGTERM` shuts down through the
   lifespan.
@@ -205,8 +214,9 @@ All knobs use the `MOTOR_*` prefix (`src/patio/envs.py`):
 
 1. Should Patio expose an opt-in for `engine_ft` once a host-side fault handler exists, or
    keep adoption status-only permanently?
-2. Should the state file live under a ConfigMap/emptyDir with an explicit lifecycle, rather
-   than the default `/tmp` path?
+2. ~~Should the state file live under a ConfigMap/emptyDir with an explicit lifecycle, rather
+   than the default `/tmp` path?~~ Resolved: the default stays for compatibility, startup
+   warns when it is under `/tmp`, and the deployment examples mount an emptyDir.
 3. Is there a canonical way for the deployment layer to pass the DP group total so Patio
    does not have to infer `dp_size`?
 
@@ -216,6 +226,10 @@ All knobs use the `MOTOR_*` prefix (`src/patio/envs.py`):
 - 2026-11-18: Proposal 0002 superseded after MindIE-Motor#1606 defined `adopt_instance`.
 - 2026-12-05: Implementation of `TOPO_TYPE=motor-controller` completed; this proposal
   records the adopted design.
+- 2026-12-16: Review fixes — exponential adopt backoff, lazy numeric env parsing, canonical
+  `motor-controller` naming, agent-port wiring, 409/404/405 terminal handling, heartbeat
+  `initial` forwarding with abnormal debounce, fatal-error signalling, eager config
+  validation, agent-port TLS, env-only endpoint derivation, deployment examples.
 
 ## References
 

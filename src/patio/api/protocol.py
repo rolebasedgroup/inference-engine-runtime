@@ -2,11 +2,10 @@
 # @Author: zibai.gj
 from typing import Optional, Dict, Any
 
-from pydantic import BaseModel, ConfigDict, Field
-from pydantic.v1 import root_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from patio import envs
-from patio.config import SUPPORTED_TOPO_TYPES
+from patio.config import SUPPORTED_TOPO_TYPES, canonical_topo_type
 
 
 class NoExtraBaseModel(BaseModel):
@@ -29,8 +28,15 @@ class ErrorResponse(NoExtraBaseModel):
 class TopoTypeValidationMixin:
     topo_type: str = Field(..., description="Type of inference engine, e.g., 'SGLang'.")
 
-    @root_validator(pre=True)
+    # pydantic v2 model validator: a pydantic.v1 root_validator is inert
+    # under pydantic v2 (verified: invalid topo_type values were accepted),
+    # so the check below must use the v2 API to run at all.
+    @model_validator(mode="before")
+    @classmethod
     def validate_topo_type(cls, values):
+        if not isinstance(values, dict):
+            return values
+        values = dict(values)
         topo_type = values.get("topo_type")
         if not topo_type:
             topo_type = envs.TOPO_TYPE
@@ -39,10 +45,16 @@ class TopoTypeValidationMixin:
                     "topo_type is not set. Please provide it in the request or set the TOPO_TYPE environment variable."
                 )
             values["topo_type"] = topo_type
-        if topo_type not in SUPPORTED_TOPO_TYPES:
+        # Accept the documented alias ``motor-controller`` as well as the
+        # canonical ``MotorController``: the docs and TOPO_TYPE use the
+        # former, so an exact-match check would reject the documented
+        # value. Aliases canonicalize to the supported spelling.
+        canonical = canonical_topo_type(topo_type)
+        if canonical is None:
             raise ValueError(
                 f"Invalid topo_type: '{topo_type}'. Supported values are: {', '.join(SUPPORTED_TOPO_TYPES)}."
             )
+        values["topo_type"] = canonical
 
         return values
 
@@ -52,8 +64,11 @@ class TopoRegisterRequest(NoExtraBaseModel, TopoTypeValidationMixin):
         ..., description="Dictionary containing worker-specific information."
     )
 
-    @root_validator
+    @model_validator(mode="before")
+    @classmethod
     def validate_worker_info_endpoint(cls, values):
+        if not isinstance(values, dict):
+            return values
         worker_info = values.get("worker_info")
 
         if not isinstance(worker_info, dict):
@@ -71,8 +86,11 @@ class TopoUnRegisterRequest(NoExtraBaseModel, TopoTypeValidationMixin):
         ..., description="Worker endpoint, must be a non-empty string."
     )
 
-    @root_validator
+    @model_validator(mode="before")
+    @classmethod
     def validate_worker_info_endpoint(cls, values):
+        if not isinstance(values, dict):
+            return values
         endpoint = values.get("endpoint")
 
         if not isinstance(endpoint, str) or not endpoint:

@@ -19,6 +19,7 @@ from typing import Callable, Optional
 StatusProbe = Callable[[bool], bool]
 
 _status_probe: Optional[StatusProbe] = None
+_fatal_error: Optional[str] = None
 
 
 def set_status_probe(probe: StatusProbe) -> None:
@@ -41,3 +42,25 @@ def clear_status_probe(probe: Optional[StatusProbe] = None) -> None:
     global _status_probe
     if probe is None or _status_probe is probe:
         _status_probe = None
+
+
+def set_fatal_error(message: str) -> None:
+    """Record an unrecoverable topology error.
+
+    ``/health`` turns into 503 while this is set (``/ready`` is its
+    readiness alias) so the orchestrator can see a failed adoption instead
+    of a healthy-looking Pod that never registers.
+    """
+    global _fatal_error
+    _fatal_error = message
+
+
+def get_fatal_error() -> Optional[str]:
+    """Return the recorded fatal topology error, if any."""
+    return _fatal_error
+
+
+def clear_fatal_error() -> None:
+    """Clear the fatal error (used by tests and a fresh client instance)."""
+    global _fatal_error
+    _fatal_error = None
