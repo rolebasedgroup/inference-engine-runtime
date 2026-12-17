@@ -885,15 +885,16 @@ class MotorControllerTopoClient(GroupTopoClient):
         self._load_state()
         self._warn_on_ephemeral_state_file()
         if self.enable_multi_endpoints and self.endpoint_ids is None:
-            # Without explicit ids the Controller allocates them, and a
-            # replacement Pod (new pod_ip, persisted ids discarded) cannot
-            # report overlapping ids, so the Controller keeps the old Pod's
-            # record instead of cleaning it up via _stale_adopted_pod_ips.
+            # Without explicit or persisted ids the Controller allocates them,
+            # and a replacement Pod (new pod_ip, no state file) cannot report
+            # overlapping ids, so the Controller keeps the old Pod's record
+            # instead of cleaning it up via _stale_adopted_pod_ips.
             logger.warning(
                 "no explicit endpoint ids (MOTOR_ENDPOINT_IDS unset): if this "
                 "Pod is replaced, the new Pod cannot report overlapping "
                 "endpoint ids and the Controller will keep the old Pod's "
-                "record; set MOTOR_ENDPOINT_IDS per Pod to enable cleanup"
+                "record; set MOTOR_ENDPOINT_IDS per Pod (or keep the state "
+                "file on a PVC) to enable cleanup"
             )
         # Bound methods are created on every attribute access, so keep the exact
         # callable that gets installed; clear() compares identity to avoid
@@ -1525,12 +1526,9 @@ class MotorControllerTopoClient(GroupTopoClient):
         except (OSError, ValueError) as exc:
             logger.warning("failed to read Motor state file %s: %s", path, exc)
             return
-        if state.get("job_name") != self.job_name or state.get("pod_ip") != self.pod_ip:
-            # A different instance or a replaced Pod: the stored identity is not
-            # ours and reusing it would collide with the live record. A
-            # replacement Pod also cannot reuse the stored endpoint ids, so
-            # without explicit MOTOR_ENDPOINT_IDS the Controller cannot clean
-            # up the old Pod's record (see the construction warning).
+        if state.get("job_name") != self.job_name:
+            # A different instance: its identity would collide with the live
+            # record for this job_name, so ignore it entirely.
             logger.warning(
                 "ignoring persisted Motor identity for job_name=%s pod_ip=%s "
                 "(this Pod: job_name=%s pod_ip=%s)",
@@ -1540,10 +1538,52 @@ class MotorControllerTopoClient(GroupTopoClient):
                 self.pod_ip,
             )
             return
+
+        same_pod = state.get("pod_ip") == self.pod_ip
+        persisted_device_num = state.get("device_num")
+        if (
+            persisted_device_num is not None
+            and persisted_device_num != self.device_num
+        ):
+            logger.warning(
+                "Motor identity state recorded device_num=%s but this Pod has "
+                "device_num=%s; re-adopting will be rejected with 409 "
+                "topology_mismatch until the old instance is INACTIVE/cleared",
+                persisted_device_num,
+                self.device_num,
+            )
+        persisted_parallel = state.get("parallel_config")
+        if (
+            isinstance(persisted_parallel, dict)
+            and persisted_parallel != self.parallel_config
+        ):
+            logger.warning(
+                "Motor identity state recorded parallel_config=%s but this Pod "
+                "resolves parallel_config=%s; re-adopting will be rejected "
+                "with 409 topology_mismatch until the old instance is "
+                "INACTIVE/cleared",
+                persisted_parallel,
+                self.parallel_config,
+            )
+
         instance_id = state.get("instance_id")
         endpoint_ids = state.get("endpoint_ids")
-        if isinstance(instance_id, int) and instance_id > 0 and self.instance_id is None:
+        # The instance id belongs to the exact Pod identity (job_name + pod_ip):
+        # a replacement Pod must let the Controller allocate/validate it.
+        if (
+            same_pod
+            and isinstance(instance_id, int)
+            and instance_id > 0
+            and self.instance_id is None
+        ):
             self.instance_id = instance_id
+
+        # Endpoint ids, unlike the instance id, are reusable across Pod
+        # replacement for the same job_name. Upstream's stale-Pod cleanup
+        # (_stale_adopted_pod_ips) requires the replacement Pod to report
+        # explicit ids that overlap the old Pod's ids, so dropping them here
+        # would leave the old Pod's record behind even when the state file
+        # survives on a PVC.
         if (
             self.endpoint_ids is None
             and isinstance(endpoint_ids, list)
@@ -1551,6 +1591,23 @@ class MotorControllerTopoClient(GroupTopoClient):
             and all(isinstance(item, int) for item in endpoint_ids)
         ):
             self.endpoint_ids = endpoint_ids
+            if not same_pod:
+                logger.warning(
+                    "reusing persisted endpoint_ids=%s from the previous Pod "
+                    "pod_ip=%s for this replaced Pod pod_ip=%s; the explicit "
+                    "overlapping ids let the Controller clean up the old Pod",
+                    endpoint_ids,
+                    state.get("pod_ip"),
+                    self.pod_ip,
+                )
+        elif not same_pod:
+            logger.warning(
+                "persisted Motor identity belongs to replaced Pod pod_ip=%s "
+                "(this Pod pod_ip=%s) and carried no usable endpoint_ids; set "
+                "MOTOR_ENDPOINT_IDS so the Controller can clean up the old Pod",
+                state.get("pod_ip"),
+                self.pod_ip,
+            )
 
     def _persist_state(self) -> None:
         path = self._state_path
@@ -1561,6 +1618,8 @@ class MotorControllerTopoClient(GroupTopoClient):
             "pod_ip": self.pod_ip,
             "instance_id": self.instance_id,
             "endpoint_ids": self.endpoint_ids,
+            "device_num": self.device_num,
+            "parallel_config": self.parallel_config,
         }
         try:
             directory = os.path.dirname(path)

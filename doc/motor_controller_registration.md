@@ -121,8 +121,12 @@ adopt 本身的错误语义：400/401/403/404/405（旧 Controller 无 `adopt_in
 1. **实例 ID**：首次 adopt 不传 `instance_id`，由 Controller 分配；`_apply_adopt_response`
    把 `instance_id` 与按地址匹配到的 `endpoints[].id` 一起写入
    `MOTOR_STATE_FILE`（默认 `/tmp/patio/motor-controller-state.json`）。
-2. **容器重启**：`_load_state` 只在 `job_name` 与 `pod_ip` 都匹配时恢复身份，
-   避免替换 Pod 复用旧记录。
+2. **容器重启**：`_load_state` 在 `job_name` 与 `pod_ip` 都匹配时恢复
+   `instance_id` 与 `endpoint_ids`；替换 Pod（同 `job_name`、新 `pod_ip`）时丢弃
+   `instance_id`，但复用持久化的 `endpoint_ids`（若 state 文件随 PVC 保留）作为显式
+   重叠 id，供 Controller 清理旧 Pod 记录；不同 `job_name` 的记录整体忽略。state
+   文件同时记录 `device_num` / `parallel_config` 指纹，变更时启动告警并提示将触发
+   409 `topology_mismatch`。
 3. **Controller 重装 / ID 被复用**：adopt 返回 409 且存在身份时，`_adopt_once` 清除
    Controller 分配的身份并**重试一次**；必备 id（单端点模式的 `id=0`）与运维显式钉住的
    `MOTOR_ENDPOINT_IDS` 会重新套用，避免重试因缺 id 变 400 或静默改变拓扑。若仍 409，
@@ -138,9 +142,10 @@ adopt 本身的错误语义：400/401/403/404/405（旧 Controller 无 `adopt_in
    生产部署请挂 emptyDir（同 Pod 容器重启存活）或 PVC，并把 `MOTOR_STATE_FILE` 指过去
    （见 §4 示例）。
 7. **替换 Pod 需要显式 endpoint id**：上游靠替换 Pod 上报显式、重叠的 endpoint id 清理
-   旧 Pod 记录。替换 Pod 是新 `pod_ip`，持久化 id 会被丢弃；未设 `MOTOR_ENDPOINT_IDS`
-   时从不发送显式 id，旧记录残留——单端点与多端点模式都适用。未设时启动会告警；
-   每 Pod 显式分配 id 见 §4.2。
+   旧 Pod 记录，单端点与多端点模式都适用。替换 Pod 是新 `pod_ip`：若 state 文件随
+   PVC 保留，Patio 会复用持久化的 `endpoint_ids`（不含 `instance_id`）作为重叠 id；
+   emptyDir 随旧 Pod 销毁时持久化 id 不存在，必须设置 `MOTOR_ENDPOINT_IDS` 每 Pod
+   显式分配（见 §4.2），否则启动告警且旧记录残留。
 
 ### 3.2 心跳与探活
 
@@ -469,14 +474,15 @@ import 即点名报错。经 `--instance-info` 选 Motor 路径时，Motor 客�
 
 ## 6. 测试
 
-`tests/mock_tests/test_motor_controller_client.py`（76 个用例）覆盖：
+`tests/mock_tests/test_motor_controller_client.py`（78 个用例）覆盖：
 
 - 配置解析：Controller 地址（显式 / RBG DNS / HTTPS / CA）、job_name、role、能力白名单、
   agent_port 与 `--port` 接线、parallel_config、PCP、单端点模式的 `id=0` + `device_num` 约束、
   数值型 env 写错不崩 import 但构造期点名失败、canonical topo_type 与别名规范化；
 - 地址与端点组：IPv4 / DNS / 括号 IPv6、端口规范化、重复拒绝、六个入口（含默认）、
   纯 env derive、空组报错、`device_num` 整除校验；
-- adopt：请求体不含生命周期字段、hostNetwork 显式 IP、身份持久化与跨 Pod 隔离、
+- adopt：请求体不含生命周期字段、hostNetwork 显式 IP、身份持久化与跨 job 隔离、
+  替换 Pod 复用持久化 endpoint id（不重用 instance id）、拓扑指纹变更告警、
   409 清除陈旧身份后重试（单端点保 `id=0`、钉住 id 重新套用）、无身份 409 terminal、
   404/405 terminal、503 指数退避、位置回退匹配、非法响应 fail-fast、引擎未就绪跳过；
 - 心跳：`status` key 集合、`initial` 转发、非 2xx 去抖后 `abnormal`、503 重新 adopt；
@@ -489,15 +495,16 @@ import 即点名报错。经 `--instance-info` 选 Motor 路径时，Motor 客�
 执行：
 
 ```bash
-PYTHONPATH=src pytest tests/mock_tests -q   # 208 passed
+PYTHONPATH=src pytest tests/mock_tests -q   # 210 passed
 ```
 
 ## 7. 限制
 
 1. **ACTIVE 拓扑不可热改**：需要先让旧 Pod 停止心跳进入 INACTIVE，再重新纳管；
    `device_num` / `parallel_config` 变更同理（409 `topology_mismatch`）。
-2. **替换 Pod 清理依赖显式 endpoint id**：单端点与多端点模式都一样，未设
-   `MOTOR_ENDPOINT_IDS` 时旧 Pod 记录残留（启动告警）；单端点模式所有 Pod 的 id 都是 0，
+2. **替换 Pod 清理依赖显式 endpoint id**：单端点与多端点模式都一样；state 文件在
+   PVC 上时复用它持久化的 `endpoint_ids`，否则需显式设置 `MOTOR_ENDPOINT_IDS`，
+   未设时旧 Pod 记录残留（启动告警）；单端点模式所有 Pod 的 id 都是 0，
    即使显式设置也无法据此区分被替换节点。
 3. **非连续 NPU 号**：当前未提供 `device_infos` 覆盖入口，设备故障可能归因到错误实例。
 4. **events 路径未接入**：`--events-config` 与 `motor-controller` 互斥，当前明确报错。

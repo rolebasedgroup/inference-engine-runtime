@@ -100,8 +100,9 @@ MOTOR_ADOPT_BACKOFF_MAX = _motor_number("MOTOR_ADOPT_BACKOFF_MAX", 30.0, float)
 MOTOR_ASSEMBLE_RETRY_INTERVAL = _motor_number("MOTOR_ASSEMBLE_RETRY_INTERVAL", 3.0, float)
 MOTOR_STATUS_PROBE_TIMEOUT = _motor_number("MOTOR_STATUS_PROBE_TIMEOUT", 2.0, float)
 MOTOR_STATUS_CACHE_TTL = _motor_number("MOTOR_STATUS_CACHE_TTL", 1.0, float)
-# Consecutive abnormal probes before the heartbeat reports ``abnormal``; the
-# interim value is ``initial`` so a single timeout does not flap the instance.
+# Consecutive non-2xx probes before a previously normal endpoint is reported
+# ``abnormal``; below the threshold it keeps reporting its previous healthy
+# status so a single blip does not flap the instance.
 MOTOR_ABNORMAL_THRESHOLD = _motor_number("MOTOR_ABNORMAL_THRESHOLD", 2, int)
 
 # The Controller probes the agent over the same scheme it uses for management

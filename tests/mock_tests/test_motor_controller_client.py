@@ -500,10 +500,30 @@ def test_adopt_persists_identity_and_reuses_it(mock_post, mock_get, monkeypatch,
     assert (restarted.instance_id, restarted.endpoint_ids) == (11, [4])
 
 
+def test_persisted_identity_is_ignored_for_a_different_job(
+    monkeypatch, tmp_path, caplog
+):
+    (tmp_path / "motor-state.json").write_text(
+        json.dumps(
+            {
+                "job_name": "other-prefill",
+                "pod_ip": "10.0.0.8",
+                "instance_id": 11,
+                "endpoint_ids": [4],
+            }
+        )
+    )
+
+    with caplog.at_level("WARNING"):
+        client = _client(monkeypatch)
+    assert (client.instance_id, client.endpoint_ids) == (None, None)
+    assert "ignoring persisted Motor identity" in caplog.text
+
+
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_persisted_identity_is_ignored_for_a_different_pod(
-    mock_post, mock_get, monkeypatch, tmp_path
+def test_replaced_pod_reuses_endpoint_ids_but_not_instance_id(
+    mock_post, mock_get, monkeypatch, tmp_path, caplog
 ):
     monkeypatch.setenv("POD_IP", "10.0.0.9")
     reload(envs)
@@ -518,8 +538,48 @@ def test_persisted_identity_is_ignored_for_a_different_pod(
         )
     )
 
-    client = _client(monkeypatch)
-    assert (client.instance_id, client.endpoint_ids) == (None, None)
+    with caplog.at_level("WARNING"):
+        client = _client(monkeypatch)
+    # The replaced Pod must not reuse the old instance id, but it does reuse
+    # the explicit overlapping endpoint id so the Controller can drop the old
+    # Pod record via _stale_adopted_pod_ips.
+    assert (client.instance_id, client.endpoint_ids) == (None, [4])
+    assert "reusing persisted endpoint_ids=[4]" in caplog.text
+
+    mock_get.return_value = _response(200)
+    mock_post.return_value = _response(
+        200, _adopt_payload(ip="10.0.0.9", instance_id=12, ids=[4])
+    )
+    assert client.register("", {}) is True
+    body = mock_post.call_args.kwargs["json"]
+    assert "instance_id" not in body
+    assert body["endpoints"] == [{"business_port": "8000", "id": 4}]
+    assert (client.instance_id, client.endpoint_ids) == (12, [4])
+
+
+def test_state_file_records_topology_fingerprint(monkeypatch, tmp_path, caplog):
+    with caplog.at_level("WARNING"):
+        client = _client(
+            monkeypatch, parallel_config={"tp_size": 8}, device_num=8
+        )
+        client.instance_id = 5
+        client.endpoint_ids = [0]
+        client._persist_state()
+
+    state = json.loads((tmp_path / "motor-state.json").read_text())
+    assert state["device_num"] == 8
+    assert state["parallel_config"] == {
+        "dp_size": 1,
+        "tp_size": 8,
+        "world_size": 8,
+        "local_world_size": 8,
+    }
+
+    # A restarted Pod with a different device_num warns about the 409 it will
+    # hit instead of failing with an unrelated-looking topology_mismatch.
+    with caplog.at_level("WARNING"):
+        _client(monkeypatch, parallel_config={"tp_size": 4}, device_num=4)
+    assert "topology_mismatch" in caplog.text
 
 
 @patch("patio.topo.client.motor_controller_client.requests.get")

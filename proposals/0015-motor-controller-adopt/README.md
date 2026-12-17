@@ -197,12 +197,12 @@ All knobs use the `MOTOR_*` prefix (`src/patio/envs.py`):
 
 ## Test Plan
 
-- Mock tests: `tests/mock_tests/test_motor_controller_client.py` — 72 cases covering
+- Mock tests: `tests/mock_tests/test_motor_controller_client.py` — 78 cases covering
   config parsing, endpoint construction (IPv4/DNS/IPv6), adopt retry/backoff and error
   branches, heartbeat status mapping, status probe, lifespan adopt deferral and shutdown
   ordering, agent-port wiring, TLS settings, and fatal-error signalling
   (`/health` 503, `/ready` alias).
-- Full suite: `PYTHONPATH=src pytest tests/mock_tests -q` → 204 passed.
+- Full suite: `PYTHONPATH=src pytest tests/mock_tests -q` → 210 passed.
 - End-to-end smoke: start with `TOPO_TYPE=motor-controller`, confirm
   `GET /node-manager/status` returns 200, and confirm `SIGTERM` shuts down through the
   lifespan.
@@ -230,6 +230,9 @@ All knobs use the `MOTOR_*` prefix (`src/patio/envs.py`):
   `motor-controller` naming, agent-port wiring, 409/404/405 terminal handling, heartbeat
   `initial` forwarding with abnormal debounce, fatal-error signalling, eager config
   validation, agent-port TLS, env-only endpoint derivation, deployment examples.
+- 2026-12-17: Replaced Pods reuse persisted endpoint ids (without the instance id) for
+  Controller stale-Pod cleanup, and the state file records a `device_num` /
+  `parallel_config` fingerprint that warns on topology drift.
 
 ## References
 

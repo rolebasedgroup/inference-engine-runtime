@@ -290,7 +290,7 @@ python -m patio.app --host 127.0.0.1 --port 9091
 | `MOTOR_NNODES` | Nodes per cross-node PCP group | `1` |
 | `MOTOR_NODE_RANK` | This node's rank inside its PCP group | `0` |
 | `MOTOR_ENABLE_MULTI_ENDPOINTS` | Controller multi-endpoint mode; `false` requires one endpoint with id 0 and `device_num > 0` | `true` |
-| `MOTOR_ENDPOINT_IDS` | Explicit global endpoint ids for this Pod; required for replaced-Pod cleanup | `None` (Controller allocates) |
+| `MOTOR_ENDPOINT_IDS` | Explicit global endpoint ids for this Pod; required for replaced-Pod cleanup when the state file does not survive on a PVC | `None` (Controller allocates) |
 | `MOTOR_INSTANCE_ID` | Explicit instance id (normally leave unset) | `None` |
 | `MOTOR_STATE_FILE` | Path persisting the Controller-assigned instance id and endpoint ids; point it at an emptyDir/PVC mount, the `/tmp` default does not survive a container restart | `/tmp/patio/motor-controller-state.json` |
 | `MOTOR_INSTANCE_ENDPOINTS` | Comma-separated explicit endpoint group (`host:port,...`) | `None` |
