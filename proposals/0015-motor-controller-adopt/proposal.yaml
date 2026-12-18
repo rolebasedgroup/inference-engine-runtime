@@ -1,0 +1,31 @@
+title: Register with MindIE Motor Controller via adopt_instance
+proposal-number: "0015"
+authors:
+  - "@dunjin"
+reviewers:
+  - TBD
+approvers:
+  - TBD
+
+# draft | review | accepted | implemented | rejected | withdrawn | superseded | deferred
+status: review
+
+creation-date: 2026-12-05
+last-updated: 2026-12-05
+
+# The first Patio version expected to contain this behavior, if accepted.
+target-version: TBD
+
+# Component(s) primarily affected by this change.
+areas:
+  - api
+  - topo
+  - deployment
+  - documentation
+
+# Related issues and pull requests.
+issues:
+  - TBD
+see-also:
+  - https://gitcode.com/Ascend/MindIE-Motor/pulls/1606
+replaces: []

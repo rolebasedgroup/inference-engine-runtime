@@ -91,6 +91,21 @@ different payload fields for this route, so Patio sends both `instance` and
 `instances`. vLLM's proxy examples do not expose a stable removal API, so
 offboarding is a no-op.
 
+For MindIE Motor Controller integration, set `TOPO_TYPE` to `motor-controller`.
+Patio acts as the per-node agent: it adopts the already-running engine with
+`POST /controller/adopt_instance`, heartbeats endpoint status every 3s, and
+serves the Controller's `GET /node-manager/status` probe. The Controller never
+launches the engine and gains no lifecycle ownership over it — Patio declares
+only the `status` capability. The advertised `agent_port` is wired to
+`--port` (a mismatching `MOTOR_AGENT_PORT` is a startup error), terminal
+adopt failures fail `GET /health` with 503 (`GET /ready` is its
+readiness alias), and `--ssl-certfile` /
+`--ssl-keyfile` serve the agent port over TLS when the Controller's
+management TLS requires HTTPS callbacks. See
+[`doc/motor_controller_registration.md`](doc/motor_controller_registration.md)
+for the protocol mapping, deployment examples, environment variables, and
+endpoint-group rules.
+
 ### Event Callbacks
 
 Patio can run engine-specific operations as named callbacks. Configure the
@@ -238,6 +253,9 @@ python -m patio.app --host 127.0.0.1 --port 9091
 | `--enable-fastapi-docs` | `false` | Enable FastAPI documentation endpoints |
 | `--scrape-engine-metrics` | `true` | Enable scraping of engine metrics |
 | `--events-config` | none | Path to `events.yaml`; enables event callbacks |
+| `--instance-info` | none | Worker instance JSON (`topo_type` + `data`); selects the topology client |
+| `--ssl-certfile` | `MOTOR_AGENT_TLS_CERTFILE` | TLS certificate for the agent port (Motor Controller mgmt-TLS callbacks) |
+| `--ssl-keyfile` | `MOTOR_AGENT_TLS_KEYFILE` | TLS private key for the agent port; must be set with `--ssl-certfile` |
 
 ### Environment Variables
 
@@ -246,7 +264,7 @@ python -m patio.app --host 127.0.0.1 --port 9091
 | `INFERENCE_ENGINE` | Inference engine type (`sglang` or `vllm`) | `sglang` |
 | `INFERENCE_ENGINE_VERSION` | Engine version | `v0.5.3` |
 | `INFERENCE_ENGINE_ENDPOINT` | Engine endpoint URL | `http://localhost:8000` |
-| `TOPO_TYPE` | Topology type (`SGLang`, `vLLM`, or `None`) | `None` |
+| `TOPO_TYPE` | Topology type (`SGLang`, `vLLM`, `motor-controller` — canonical `MotorController`, aliases accepted — or `None`) | `None` |
 | `ROUTER_ROLE_NAME` | RBG role name for the topology router or proxy | `None` |
 | `ROUTER_PORT` | Port for the topology router or proxy | `None` |
 | `TOPO_CONNECT_TIMEOUT` | Connection timeout for topology HTTP requests (seconds) | `3` |
@@ -256,6 +274,42 @@ python -m patio.app --host 127.0.0.1 --port 9091
 | `ROLE_NAME` | RBG role name | `None` |
 | `ROLE_INDEX` | RBG role index | `None` |
 | `HEARTBEAT_INTERVAL` | Topology heartbeat interval (seconds) | `30` |
+| `MOTOR_CONTROLLER_ENDPOINT` | Motor Controller management address for `TOPO_TYPE=motor-controller`; falls back to RBG DNS | `None` |
+| `MOTOR_CONTROLLER_SCHEME` | Management URL scheme used when the endpoint carries none | `http` |
+| `MOTOR_CONTROLLER_VERIFY` | CA bundle path for the Controller's management TLS, or `false` to skip verification | `true` |
+| `MOTOR_CONTROLLER_ROLE_NAME` | RBG role name used to derive the Controller DNS name | `controller` |
+| `MOTOR_CONTROLLER_PORT` | Controller management port used with the derived DNS name | `1026` |
+| `MOTOR_JOB_NAME` | Motor instance assembly key; supports `{group}`, `{role}`, `{index}` | `{group}-{role}` |
+| `MOTOR_MODEL_NAME` | Model name advertised to the Motor Controller; auto-detected from `/v1/models` when unset | `None` |
+| `MOTOR_ENGINE_TYPE` | Engine type advertised to the Controller; the adopt route accepts only `vllm` for external agents | `vllm` |
+| `MOTOR_AGENT_PORT` | Agent port advertised to the Controller; must equal `--port` when set, otherwise `--port` is advertised | `--port` value |
+| `MOTOR_AGENT_CAPABILITIES` | Controller callbacks Patio declares; only `status` is implemented | `status` |
+| `MOTOR_DISPATCH_CAPABILITIES` | Comma-separated P/D dispatch plans advertised for the instance | `None` |
+| `MOTOR_PARALLEL_CONFIG` | JSON `parallel_config` (`dp_size`, `tp_size`, `pp_size`, `pcp_size`, `ep_size`, `dp_master_port`) | `None` |
+| `MOTOR_DEVICE_NUM` | NPUs visible to this Pod; must stay stable across re-adopts | `0` (unknown) |
+| `MOTOR_NNODES` | Nodes per cross-node PCP group | `1` |
+| `MOTOR_NODE_RANK` | This node's rank inside its PCP group | `0` |
+| `MOTOR_ENABLE_MULTI_ENDPOINTS` | Controller multi-endpoint mode; `false` requires one endpoint with id 0 and `device_num > 0` | `true` |
+| `MOTOR_ENDPOINT_IDS` | Explicit global endpoint ids for this Pod; required for replaced-Pod cleanup when the state file does not survive on a PVC | `None` (Controller allocates) |
+| `MOTOR_INSTANCE_ID` | Explicit instance id (normally leave unset) | `None` |
+| `MOTOR_STATE_FILE` | Path persisting the Controller-assigned instance id and endpoint ids; point it at an emptyDir/PVC mount, the `/tmp` default does not survive a container restart | `/tmp/patio/motor-controller-state.json` |
+| `MOTOR_INSTANCE_ENDPOINTS` | Comma-separated explicit endpoint group (`host:port,...`) | `None` |
+| `MOTOR_BASE_PORT` | First derived DP endpoint port | `10000` |
+| `MOTOR_PORT_STEP` | Port step between derived DP endpoints | `2` |
+| `MOTOR_ENDPOINT_NUM` | Number of endpoints to generate from `MOTOR_BASE_PORT` / `MOTOR_PORT_STEP` | `None` |
+| `MOTOR_DERIVE_ENDPOINTS` | Derive DP endpoints from `parallel_config` + `device_num` (env-only configuration works) | `false` |
+| `MOTOR_HEARTBEAT_INTERVAL` | Motor Controller heartbeat interval (seconds) | `3` |
+| `MOTOR_HEARTBEAT_TIMEOUT` | Heartbeat request read timeout (seconds) | `5` |
+| `MOTOR_HEALTH_PROBE_TIMEOUT` | Engine `/health` read timeout before a heartbeat (seconds) | `3` |
+| `MOTOR_ADOPT_RETRY_TIMES` | Adopt attempts per adoption round | `3` |
+| `MOTOR_ADOPT_RETRY_INTERVAL` | Base adopt retry interval (seconds); retries back off exponentially | `2` |
+| `MOTOR_ADOPT_BACKOFF_MAX` | Cap for the exponential adopt retry backoff (seconds) | `30` |
+| `MOTOR_ABNORMAL_THRESHOLD` | Consecutive non-2xx engine probes before a heartbeat reports `abnormal` | `2` |
+| `MOTOR_ASSEMBLE_RETRY_INTERVAL` | Interval for re-sending adopt while the instance is assembling (seconds) | `3` |
+| `MOTOR_STATUS_PROBE_TIMEOUT` | Engine probe read timeout for `/node-manager/status` (seconds) | `2` |
+| `MOTOR_STATUS_CACHE_TTL` | `/node-manager/status` result cache TTL (seconds) | `1` |
+| `MOTOR_AGENT_TLS_CERTFILE` | TLS certificate for the agent port (same as `--ssl-certfile`) | `None` |
+| `MOTOR_AGENT_TLS_KEYFILE` | TLS private key for the agent port (same as `--ssl-keyfile`) | `None` |
 | `EVENTS_CONFIG` | Path to the event callback configuration file | `None` |
 | `LIFECYCLE_SIGNAL_SOURCE` | How hook signals are read: `kubernetes` (API polling) or `file` (downwardAPI label file) | `kubernetes` |
 | `LIFECYCLE_SIGNAL_FILE` | Label file path for `LIFECYCLE_SIGNAL_SOURCE=file` | `/etc/patio/pod-labels` |
@@ -332,7 +386,9 @@ spec:
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/` | Server status |
-| `GET` | `/health` | Liveness probe |
+| `GET` | `/health` | Health probe; 503 after a terminal topo failure (e.g. permanently rejected Motor adopt) |
+| `GET` | `/ready` | Readiness alias of the `/health` fatal signal; point readinessProbe here (or at `/health`), not livenessProbe |
+| `GET` | `/node-manager/status` | Motor Controller agent callback (`?relaxed=true` for the relaxed probe) |
 | `GET` | `/metrics` | Prometheus metrics |
 
 ### LoRA Endpoints
@@ -370,8 +426,9 @@ inference-engine-runtime/
 │   ├── envs.py              # Environment variable parsing
 │   ├── logger.py            # Logging configuration
 │   ├── api/                 # HTTP API layer
-│   │   ├── server_router.py # Server endpoints
+│   │   ├── server_router.py # Server endpoints (/health, /ready, /metrics)
 │   │   ├── lora_router.py   # LoRA endpoints
+│   │   ├── node_manager_router.py # Motor Controller status callback
 │   │   └── protocol.py      # Request/response models
 │   ├── engine/              # Inference engine abstraction
 │   │   ├── base.py          # Base engine interface
@@ -383,10 +440,11 @@ inference-engine-runtime/
 │   │   └── standard_rules.py # Metric normalization
 │   └── topo/                # Topology management
 │       ├── factory.py       # Client/server factories
-│       ├── client/          # Topology clients
+│       ├── status.py        # Status-probe / fatal-error hand-off
+│       ├── client/          # Topology clients (incl. motor_controller_client.py)
 │       └── server/          # Topology servers
 ├── tests/                   # Unit and E2E tests
-└── doc/                     # Additional documentation
+└── doc/                     # Additional documentation (incl. motor_controller_registration.md)
 ```
 
 ## Development

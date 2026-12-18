@@ -12,6 +12,7 @@ from typing import Any
 from patio import envs
 from patio.adapters.engine.factory import create_engine_probe
 from patio.adapters.router.factory import create_router_adapter
+from patio.config import MotorController, canonical_topo_type
 from patio.events.executor import EventExecutor, MemorySignalSource, SignalSource
 from patio.events.loader import load_event_bindings
 from patio.events.plugins.sglang import register_sglang_callbacks
@@ -44,6 +45,15 @@ class PatioApplication:
         self.topo_type = topo_type
         self.events_config = Path(events_config)
         self.logger = init_logger(__name__)
+        if canonical_topo_type(topo_type) == MotorController:
+            # The adopt protocol is stateful per Pod (persisted endpoint ids,
+            # heartbeat key set), so it lives in the topo client rather than an
+            # event callback. Fail before creating adapters with a message that
+            # names the supported entry point.
+            raise ValueError(
+                "topology type 'motor-controller' implements the Motor Controller "
+                "adopt protocol in the topo client; run Patio without --events-config"
+            )
         self.poll_interval = (
             poll_interval
             if poll_interval is not None
@@ -108,7 +118,6 @@ class PatioApplication:
             register_vllm_callbacks(self.router_adapter, self.engine_probe, plugins)
         else:
             raise ValueError(f"unsupported topology type: {topo_type}")
-
         start_callbacks, end_callbacks, hook_bindings = load_event_bindings(
             self.events_config, plugins=plugins
         )
