@@ -2,7 +2,6 @@
 # @Author: zibai.gj
 # @Time  : 2025-03-07
 import threading
-from tarfile import SUPPORTED_TYPES
 
 EXIT_EVENT = threading.Event()
 
@@ -31,9 +30,7 @@ def normalize_topo_type(topo_type: str) -> str:
     return normalized
 
 
-_TOPO_TYPE_BY_NORMALIZED = {
-    normalize_topo_type(item): item for item in SUPPORTED_TOPO_TYPES
-}
+_TOPO_TYPE_BY_NORMALIZED = {normalize_topo_type(item): item for item in SUPPORTED_TOPO_TYPES}
 
 
 def canonical_topo_type(topo_type) -> str | None:

@@ -2,21 +2,19 @@
 # @Author: zibai.gj
 import os
 import traceback
+from typing import Optional
 
 import requests
-from typing import Optional
 
 from patio import envs
 from patio.logger import init_logger
-from patio.topo.client.base_topo_client import GroupTopoClient
 from patio.topo import utils
+from patio.topo.client.base_topo_client import GroupTopoClient
 
 logger = init_logger(__name__)
 
 
-def get_rbg_endpoint(
-    group_name: str, role_name: str, index: str, port: str
-) -> Optional[str]:
+def get_rbg_endpoint(group_name: str, role_name: str, index: str, port: str) -> Optional[str]:
     return f"{group_name}-{role_name}-{index}.s-{group_name}-{role_name}:{port}"
 
 
@@ -98,7 +96,8 @@ class SGLangGroupTopoClient(GroupTopoClient):
                 logger.info("Health check OK, inference engine is now ready.")
             else:
                 raise RuntimeError(
-                    f"health check failed, url: {health_check_url}, status_code: {resp.status_code}, content: {resp.text}"
+                    f"health check failed, url: {health_check_url}, "
+                    f"status_code: {resp.status_code}, content: {resp.text}"
                 )
 
         try:
@@ -109,9 +108,7 @@ class SGLangGroupTopoClient(GroupTopoClient):
             traceback.print_exc()
             return False
 
-    def register(
-        self, url: str, worker_info: dict, file_path: Optional[str] = None
-    ) -> bool:
+    def register(self, url: str, worker_info: dict, file_path: Optional[str] = None) -> bool:
         """
         worker_info example:
             port: 8000
@@ -140,14 +137,14 @@ class SGLangGroupTopoClient(GroupTopoClient):
                 if self.worker_id is None:
                     raise RuntimeError(
                         f"register failed: missing worker_id in response body, "
-                        f"url: {worker_registration_url}, status_code: {resp.status_code}, content: {resp.text}"
+                        f"url: {worker_registration_url}, status_code: {resp.status_code}, "
+                        f"content: {resp.text}"
                     )
-                logger.info(
-                    f"registered worker successfully. worker_id: {self.worker_id}"
-                )
+                logger.info(f"registered worker successfully. worker_id: {self.worker_id}")
             else:
                 raise RuntimeError(
-                    f"register failed, url: {worker_registration_url}, status_code: {resp.status_code}, content: {resp.text}"
+                    f"register failed, url: {worker_registration_url}, "
+                    f"status_code: {resp.status_code}, content: {resp.text}"
                 )
 
         try:
@@ -160,27 +157,22 @@ class SGLangGroupTopoClient(GroupTopoClient):
 
     def unregister(self):
         if self.worker_id is None:
-            logger.warning(
-                "worker_id is not set, skipping unregister (registration may have failed)"
-            )
+            logger.warning("worker_id is not set, skipping unregister (registration may have failed)")
             return False
 
         def f():
-            worker_registration_url = (
-                f"http://{self.sgl_router_endpoint}/workers/{self.worker_id}"
-            )
+            worker_registration_url = f"http://{self.sgl_router_endpoint}/workers/{self.worker_id}"
             resp = requests.delete(
                 worker_registration_url,
                 timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_REGISTER_TIMEOUT),
             )
             if resp.status_code == 202:
                 # Status Code 202 Accepted
-                logger.info(
-                    f"unregistered worker successfully. worker_id: {self.worker_id}"
-                )
+                logger.info(f"unregistered worker successfully. worker_id: {self.worker_id}")
             else:
                 raise RuntimeError(
-                    f"unregister failed, url: {worker_registration_url}, status_code: {resp.status_code}, content: {resp.text}"
+                    f"unregister failed, url: {worker_registration_url}, "
+                    f"status_code: {resp.status_code}, content: {resp.text}"
                 )
 
         try:

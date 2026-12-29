@@ -8,9 +8,9 @@ from importlib import reload
 import pytest
 
 from patio import envs
-from patio.topo.factory import create_topo_client, create_topo_server
 from patio.topo.client.sgl_topo_client import SGLangGroupTopoClient
 from patio.topo.client.vllm_topo_client import VLLMProxyTopoClient
+from patio.topo.factory import create_topo_client, create_topo_server
 from patio.topo.server.sgl_topo_server import SGLangGroupTopoServer
 
 
@@ -34,9 +34,7 @@ def test_create_topo_client_vllm(monkeypatch):
     monkeypatch.setenv("ROUTER_PORT", "9000")
     reload(envs)
 
-    client = create_topo_client(
-        "vllm", {"type": "prefill", "instance": "localhost:8102"}
-    )
+    client = create_topo_client("vllm", {"type": "prefill", "instance": "localhost:8102"})
     assert isinstance(client, VLLMProxyTopoClient)
 
 

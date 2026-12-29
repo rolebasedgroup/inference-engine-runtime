@@ -3,12 +3,11 @@
 Tests for the LoRA router endpoints.
 """
 
-import pytest
+from unittest.mock import AsyncMock, patch
+
 from fastapi.testclient import TestClient
-from unittest.mock import patch, AsyncMock
 
 from patio.app import app
-from patio.api.protocol import LoadLoraAdapterRequest, UnLoadLoraAdapterRequest
 
 client = TestClient(app)
 
@@ -18,9 +17,7 @@ def test_load_lora_adapter_success(mock_inference_engine):
     """Test successful loading of a LoRA adapter."""
     # Mock the engine response
     mock_engine = AsyncMock()
-    mock_engine.load_lora_adapter.return_value = (
-        "Success: LoRA adapter 'test-adapter' added successfully."
-    )
+    mock_engine.load_lora_adapter.return_value = "Success: LoRA adapter 'test-adapter' added successfully."
     mock_inference_engine.return_value = mock_engine
 
     # Prepare the request
@@ -62,9 +59,7 @@ def test_unload_lora_adapter_success(mock_inference_engine):
     """Test successful unloading of a LoRA adapter."""
     # Mock the engine response
     mock_engine = AsyncMock()
-    mock_engine.unload_lora_adapter.return_value = (
-        "Success: LoRA adapter 'test-adapter' unloaded successfully."
-    )
+    mock_engine.unload_lora_adapter.return_value = "Success: LoRA adapter 'test-adapter' unloaded successfully."
     mock_inference_engine.return_value = mock_engine
 
     # Prepare the request

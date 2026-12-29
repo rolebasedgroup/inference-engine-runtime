@@ -3,7 +3,6 @@
 import time
 import traceback
 from abc import ABC, abstractmethod
-
 from typing import Optional
 from urllib.parse import urljoin
 
@@ -21,9 +20,7 @@ class GroupTopoClient(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def register(
-        self, url: str, worker_info: dict, file_path: Optional[str] = None
-    ) -> bool:
+    def register(self, url: str, worker_info: dict, file_path: Optional[str] = None) -> bool:
         raise NotImplementedError
 
     @abstractmethod
@@ -32,7 +29,8 @@ class GroupTopoClient(ABC):
 
     def send_heartbeat(self, worker_dict: dict):
         """
-        send_heartbeat: worker side service, client -> server heartbeat, regularly register its own information to scheduler
+        send_heartbeat: worker side service, client -> server heartbeat,
+        regularly register its own information to scheduler
         """
         register_url = urljoin(envs.get_topo_register_endpoint(), "/topo/register")
         while not EXIT_EVENT.is_set():
@@ -46,9 +44,7 @@ class GroupTopoClient(ABC):
                         f"topo client sends heartbeat successfully. register_url: {register_url}, data: {payload}"
                     )
                 else:
-                    logger.error(
-                        f"topo client sends heartbeat failed. register_url: {register_url}, data: {payload}"
-                    )
+                    logger.error(f"topo client sends heartbeat failed. register_url: {register_url}, data: {payload}")
             except Exception as e:
                 logger.error(f"Error while registering instance {worker_dict}: {e}")
                 traceback.print_exception(e)

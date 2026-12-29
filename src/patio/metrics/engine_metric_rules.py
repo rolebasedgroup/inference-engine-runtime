@@ -3,7 +3,7 @@
 from typing import Dict
 
 from patio.logger import init_logger
-from patio.metrics.standard_rules import StandardRule, RenameStandardRule
+from patio.metrics.standard_rules import RenameStandardRule, StandardRule
 
 logger = init_logger(__name__)
 

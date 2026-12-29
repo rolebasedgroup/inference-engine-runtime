@@ -2,9 +2,9 @@
 # @Author: zibai.gj
 from patio.config import MotorController, SGLang, canonical_topo_type, vLLM
 from patio.topo.client.base_topo_client import GroupTopoClient
+from patio.topo.client.motor_controller_client import MotorControllerTopoClient
 from patio.topo.client.sgl_topo_client import SGLangGroupTopoClient
 from patio.topo.client.vllm_topo_client import VLLMProxyTopoClient
-from patio.topo.client.motor_controller_client import MotorControllerTopoClient
 from patio.topo.server.base_topo_server import GroupTopoServer
 from patio.topo.server.sgl_topo_server import SGLangGroupTopoServer
 

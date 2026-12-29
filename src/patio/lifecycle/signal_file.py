@@ -34,9 +34,7 @@ class FileSignalSource:
         clear_source: KubernetesSignalLabelSource | None = None,
         expected_signals: set[str] | None = None,
     ):
-        self.labels_path = Path(
-            labels_path or os.getenv("LIFECYCLE_SIGNAL_FILE", "/etc/patio/pod-labels")
-        )
+        self.labels_path = Path(labels_path or os.getenv("LIFECYCLE_SIGNAL_FILE", "/etc/patio/pod-labels"))
         # The clear path needs the RoleInstance name and in-cluster API access.
         self._clear_source = clear_source or KubernetesSignalLabelSource()
         self._expected_signals = expected_signals

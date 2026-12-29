@@ -35,15 +35,13 @@ class KubernetesSignalLabelSource:
         request_timeout: float | None = None,
     ):
         self.name = name or os.getenv("LIFECYCLE_RI_NAME")
-        self.namespace = namespace or os.getenv("LIFECYCLE_RI_NAMESPACE") or _read_file(
-            "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+        self.namespace = (
+            namespace
+            or os.getenv("LIFECYCLE_RI_NAMESPACE")
+            or _read_file("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
         )
-        self.api_group = api_group or os.getenv(
-            "LIFECYCLE_RI_API_GROUP", "workloads.x-k8s.io"
-        )
-        self.api_version = api_version or os.getenv(
-            "LIFECYCLE_RI_API_VERSION", "v1alpha2"
-        )
+        self.api_group = api_group or os.getenv("LIFECYCLE_RI_API_GROUP", "workloads.x-k8s.io")
+        self.api_version = api_version or os.getenv("LIFECYCLE_RI_API_VERSION", "v1alpha2")
         self.plural = plural or os.getenv("LIFECYCLE_RI_PLURAL", "roleinstances")
         self.api_server = api_server or _default_api_server()
         self.token_path = token_path or "/var/run/secrets/kubernetes.io/serviceaccount/token"
@@ -51,17 +49,11 @@ class KubernetesSignalLabelSource:
         # Bound each API call so a stalled Kubernetes connection cannot pin the
         # event loop task and delay SIGTERM end callbacks indefinitely.
         self.request_timeout = aiohttp.ClientTimeout(
-            total=(
-                request_timeout
-                if request_timeout is not None
-                else float(os.getenv("LIFECYCLE_API_TIMEOUT", "10"))
-            )
+            total=(request_timeout if request_timeout is not None else float(os.getenv("LIFECYCLE_API_TIMEOUT", "10")))
         )
 
         if not self.name or not self.namespace or not self.api_server:
-            raise ValueError(
-                "RoleInstance name, namespace, and Kubernetes API server are required"
-            )
+            raise ValueError("RoleInstance name, namespace, and Kubernetes API server are required")
 
     def _url(self) -> str:
         return (
@@ -140,9 +132,7 @@ class KubernetesSignalLabelSource:
                 timeout=self.request_timeout,
             ) as response:
                 if response.status == 422:
-                    raise SignalChangedError(
-                        f"signal changed before clear: {signal!r}"
-                    ) from None
+                    raise SignalChangedError(f"signal changed before clear: {signal!r}") from None
                 response.raise_for_status()
 
 
@@ -161,9 +151,7 @@ def _escape_json_pointer(value: str) -> str:
 
 def _default_api_server() -> str | None:
     host = os.getenv("KUBERNETES_SERVICE_HOST")
-    port = os.getenv("KUBERNETES_SERVICE_PORT_HTTPS") or os.getenv(
-        "KUBERNETES_SERVICE_PORT"
-    )
+    port = os.getenv("KUBERNETES_SERVICE_PORT_HTTPS") or os.getenv("KUBERNETES_SERVICE_PORT")
     if not host or not port:
         return None
     return f"https://{host}:{port}"

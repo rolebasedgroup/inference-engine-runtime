@@ -33,9 +33,7 @@ def parse_signal(value: Any) -> str:
     if not isinstance(value, str):
         raise EventConfigError(f"signal must be a string, got {type(value).__name__}")
     if value.count("=") != 1:
-        raise EventConfigError(
-            f"signal must contain exactly one '=': {value!r}"
-        )
+        raise EventConfigError(f"signal must contain exactly one '=': {value!r}")
     key, signal_value = value.split("=", 1)
     key = key.strip()
     signal_value = signal_value.strip()
@@ -68,16 +66,12 @@ def _validate_hook_list(value: Any) -> tuple[HookBinding, ...]:
         if not isinstance(item, Mapping):
             raise EventConfigError(f"event_callbacks.hook[{index}] must be an object")
         if set(item.keys()) != {"signal", "callback"}:
-            raise EventConfigError(
-                f"event_callbacks.hook[{index}] must contain only signal and callback"
-            )
+            raise EventConfigError(f"event_callbacks.hook[{index}] must contain only signal and callback")
 
         signal = parse_signal(item["signal"])
         callback = item["callback"]
         if not isinstance(callback, str) or not callback.strip():
-            raise EventConfigError(
-                f"event_callbacks.hook[{index}].callback must be a non-empty string"
-            )
+            raise EventConfigError(f"event_callbacks.hook[{index}].callback must be a non-empty string")
         if signal in seen_signals:
             raise EventConfigError(f"duplicate signal binding: {signal}")
 

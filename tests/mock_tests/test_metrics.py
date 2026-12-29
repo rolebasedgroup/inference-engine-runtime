@@ -3,19 +3,9 @@
 Tests for the metrics components.
 """
 
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-from prometheus_client import CollectorRegistry, Counter, Histogram
-
-from patio.metrics.metrics import REQUEST_COUNT, REQUEST_LATENCY, patio_registry
 from patio.metrics.engine_collector import EngineCollector
-from patio.metrics.standard_rules import RenameStandardRule
-from patio.metrics.engine_metric_rules import (
-    get_metric_standard_rules,
-    VLLM_METRIC_STANDARD_RULES,
-    SGLANG_METRIC_STANDARD_RULES,
-)
 
 
 @patch("patio.metrics.engine_collector.requests.Session")

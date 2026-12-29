@@ -25,9 +25,7 @@ class VLLMEngineProbe(EngineProbe):
         return f"http://{host}:{port}/health"
 
     async def ready(self) -> bool:
-        async with httpx.AsyncClient(
-            timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_HEALTH_CHECK_TIMEOUT)
-        ) as client:
+        async with httpx.AsyncClient(timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_HEALTH_CHECK_TIMEOUT)) as client:
             response = await client.get(self.health_endpoint)
         return response.status_code == 200
 
@@ -36,17 +34,12 @@ class VLLMEngineProbe(EngineProbe):
             return False
 
         endpoint = urljoin(envs.INFERENCE_ENGINE_ENDPOINT, envs.METRIC_SCRAPE_PATH)
-        async with httpx.AsyncClient(
-            timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_HEALTH_CHECK_TIMEOUT)
-        ) as client:
+        async with httpx.AsyncClient(timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_HEALTH_CHECK_TIMEOUT)) as client:
             response = await client.get(endpoint)
         if response.status_code != 200:
             return False
 
-        metrics = {
-            family.name: family
-            for family in text_string_to_metric_families(response.text)
-        }
+        metrics = {family.name: family for family in text_string_to_metric_families(response.text)}
         for name in ("vllm:num_requests_running", "vllm:num_requests_waiting"):
             family = metrics.get(name)
             if family is None:

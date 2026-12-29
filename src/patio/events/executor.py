@@ -9,7 +9,6 @@ from typing import Protocol
 
 from patio.logger import init_logger
 
-
 EventCallback = Callable[[], Awaitable[None]]
 HookBinding = tuple[str, EventCallback]
 
@@ -76,24 +75,12 @@ class EventExecutor:
         # End callbacks run after SIGTERM and must finish inside the Pod's
         # termination grace period. They get a separate, shorter budget so a
         # retry loop does not end in SIGKILL.
-        self.end_retry_times = (
-            max(1, int(end_retry_times))
-            if end_retry_times is not None
-            else self.retry_times
-        )
-        self.end_retry_interval = (
-            float(end_retry_interval)
-            if end_retry_interval is not None
-            else self.retry_interval
-        )
+        self.end_retry_times = max(1, int(end_retry_times)) if end_retry_times is not None else self.retry_times
+        self.end_retry_interval = float(end_retry_interval) if end_retry_interval is not None else self.retry_interval
         # End callbacks must fit inside the Pod termination grace period. A
         # retry count alone is not a wall-clock budget, so bound the whole end
         # phase as well.
-        self.end_timeout = (
-            float(end_timeout)
-            if end_timeout is not None
-            else 20.0
-        )
+        self.end_timeout = float(end_timeout) if end_timeout is not None else 20.0
         # The downwardAPI label file lags behind RoleInstance label removal
         # by tens of seconds, so a cleared signal can be re-detected right
         # after its callback ran. Enforce a minimum interval between
@@ -131,7 +118,7 @@ class EventExecutor:
                             "event callback failed",
                             extra={
                                 "event": event,
-                        "callback": callback_name,
+                                "callback": callback_name,
                                 "attempt": attempt,
                                 "duration": time.perf_counter() - started,
                             },
@@ -141,7 +128,7 @@ class EventExecutor:
                         "event callback failed, retrying",
                         extra={
                             "event": event,
-                        "callback": callback_name,
+                            "callback": callback_name,
                             "attempt": attempt,
                             "next_attempt_in": retry_interval,
                         },
@@ -152,7 +139,7 @@ class EventExecutor:
                         "event callback completed",
                         extra={
                             "event": event,
-                        "callback": callback_name,
+                            "callback": callback_name,
                             "attempt": attempt,
                             "duration": time.perf_counter() - started,
                         },
@@ -187,10 +174,7 @@ class EventExecutor:
                 "end callback timeout exceeded",
                 extra={
                     "timeout": self.end_timeout,
-                    "callbacks": [
-                        getattr(callback, "__name__", repr(callback))
-                        for callback in self.end_callbacks
-                    ],
+                    "callbacks": [getattr(callback, "__name__", repr(callback)) for callback in self.end_callbacks],
                 },
             )
 
@@ -206,12 +190,8 @@ class EventExecutor:
 
         signals = await self.signal_source.signals()
         now = time.perf_counter()
-        present_signals = {
-            signal for signal, _ in self.hook_bindings if signal in signals
-        }
-        matching_signals = {
-            signal for signal in present_signals if self._signal_ready(signal, now)
-        }
+        present_signals = {signal for signal, _ in self.hook_bindings if signal in signals}
+        matching_signals = {signal for signal in present_signals if self._signal_ready(signal, now)}
         suppressed = present_signals - matching_signals
         if suppressed:
             self.logger.debug(

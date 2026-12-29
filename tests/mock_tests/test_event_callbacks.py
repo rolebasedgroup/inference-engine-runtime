@@ -7,21 +7,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
 import httpx
+import pytest
 
-from patio.events.executor import EventExecutor, MemorySignalSource
-from patio.events.loader import load_event_bindings
-from patio.events.models import EventConfigError, parse_event_callbacks, parse_signal
-from patio.events.registry import register_callback, reset_callback_registry
-from patio.events.registry import callback_plugins
-from patio.application import PatioApplication, parse_worker_instance_info
 from patio.adapters.engine.factory import create_engine_probe
 from patio.adapters.engine.sglang import SGLangEngineProbe
 from patio.adapters.engine.vllm import VLLMEngineProbe
 from patio.adapters.router.sglang import SGLangRouterAdapter
 from patio.adapters.router.vllm import VLLMRouterAdapter
-from patio.events.executor import SignalChangedError
+from patio.application import PatioApplication, parse_worker_instance_info
+from patio.events.executor import EventExecutor, MemorySignalSource, SignalChangedError
+from patio.events.loader import load_event_bindings
+from patio.events.models import EventConfigError, parse_event_callbacks, parse_signal
+from patio.events.registry import callback_plugins, register_callback, reset_callback_registry
 from patio.lifecycle.signal_file import FileSignalSource, parse_downward_labels
 from patio.lifecycle.signal_label import (
     KubernetesSignalLabelSource,
@@ -132,9 +130,7 @@ event_callbacks:
 def test_parse_worker_instance_info_uses_env_topo_type(monkeypatch):
     monkeypatch.setenv("TOPO_TYPE", "sglang")
 
-    worker_info, topo_type = parse_worker_instance_info(
-        '{"data": {"port": 30000, "worker_type": "prefill"}}'
-    )
+    worker_info, topo_type = parse_worker_instance_info('{"data": {"port": 30000, "worker_type": "prefill"}}')
 
     assert worker_info == {"port": 30000, "worker_type": "prefill"}
     assert topo_type == "sglang"
@@ -165,12 +161,8 @@ async def test_patio_application_runs_start_and_end(monkeypatch, tmp_path: Path)
             calls.append("ready")
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
 
     path = tmp_path / "events.yaml"
     path.write_text(
@@ -212,12 +204,8 @@ async def test_patio_application_does_not_poll_without_hooks(monkeypatch, tmp_pa
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
     path = tmp_path / "events.yaml"
     path.write_text(
         """
@@ -244,9 +232,7 @@ event_callbacks:
 
 
 @pytest.mark.asyncio
-async def test_patio_application_runs_end_cleanup_after_startup_failure(
-    monkeypatch, tmp_path: Path
-):
+async def test_patio_application_runs_end_cleanup_after_startup_failure(monkeypatch, tmp_path: Path):
     calls: list[str] = []
 
     class FakeRouterAdapter:
@@ -267,12 +253,8 @@ async def test_patio_application_runs_end_cleanup_after_startup_failure(
     async def custom_failure() -> None:
         raise RuntimeError("startup callback failed")
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
     path = tmp_path / "events.yaml"
     path.write_text(
         """
@@ -303,9 +285,7 @@ event_callbacks:
 
 
 @pytest.mark.asyncio
-async def test_patio_application_validates_signal_source_at_startup(
-    monkeypatch, tmp_path: Path
-):
+async def test_patio_application_validates_signal_source_at_startup(monkeypatch, tmp_path: Path):
     class FakeRouterAdapter:
         async def add(self) -> bool:
             return True
@@ -321,12 +301,8 @@ async def test_patio_application_validates_signal_source_at_startup(
         async def validate(self) -> None:
             raise RuntimeError("signal source unavailable")
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
     path = tmp_path / "events.yaml"
     path.write_text(
         """
@@ -436,18 +412,12 @@ async def test_event_executor_logs_hook_lifecycle(caplog):
         assert await executor.run_once() == 1
 
     messages = [record.getMessage() for record in caplog.records]
-    assert any(
-        message == "hook signals detected: signals=patio.com/router=offboard"
-        for message in messages
-    )
+    assert any(message == "hook signals detected: signals=patio.com/router=offboard" for message in messages)
     assert any(
         message == "hook callback started: signal=patio.com/router=offboard callback=router_offboard"
         for message in messages
     )
-    assert any(
-        message == "hook signal cleared: signal=patio.com/router=offboard"
-        for message in messages
-    )
+    assert any(message == "hook signal cleared: signal=patio.com/router=offboard" for message in messages)
     assert any(
         message.startswith(
             "hook callback completed: signal=patio.com/router=offboard callback=router_offboard duration="
@@ -571,9 +541,7 @@ async def test_sglang_router_remove_reconciles_legacy_url_worker_id(monkeypatch)
     _configure_sglang_router_env(monkeypatch)
     adapter = SGLangRouterAdapter({"port": "30000"})
 
-    list_response = _get_response(
-        {"workers": [{"id": "http://1.2.3.4:30000", "url": "http://1.2.3.4:30000"}]}
-    )
+    list_response = _get_response({"workers": [{"id": "http://1.2.3.4:30000", "url": "http://1.2.3.4:30000"}]})
     delete_response = _get_response({"status": "accepted"}, status_code=202)
 
     fake_client = _FakeAsyncHttpClient({"get": [list_response], "delete": [delete_response]})
@@ -661,9 +629,7 @@ async def test_vllm_router_add_sends_both_payload_fields(monkeypatch):
     _configure_vllm_router_env(monkeypatch)
     adapter = VLLMRouterAdapter({"type": "prefill", "instance": "1.2.3.4:8000"})
 
-    fake_client = _FakeAsyncHttpClient(
-        {"post": [_get_response({"message": "added"})]}
-    )
+    fake_client = _FakeAsyncHttpClient({"post": [_get_response({"message": "added"})]})
     with patch(
         "patio.adapters.router.vllm.httpx.AsyncClient",
         lambda *args, **kwargs: fake_client,
@@ -813,12 +779,8 @@ async def test_patio_application_heartbeat_reregisters_router(monkeypatch, tmp_p
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
 
     path = tmp_path / "events.yaml"
     path.write_text(
@@ -850,9 +812,7 @@ event_callbacks:
 
 
 @pytest.mark.asyncio
-async def test_patio_application_heartbeat_retries_transient_failure(
-    monkeypatch, tmp_path: Path
-):
+async def test_patio_application_heartbeat_retries_transient_failure(monkeypatch, tmp_path: Path):
     add_calls: list[str] = []
 
     class FakeRouterAdapter:
@@ -869,12 +829,8 @@ async def test_patio_application_heartbeat_retries_transient_failure(
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
     path = tmp_path / "events.yaml"
     path.write_text(
         """
@@ -921,12 +877,8 @@ async def test_patio_application_disables_heartbeat_without_start_onboard(monkey
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
 
     path = tmp_path / "events.yaml"
     path.write_text(
@@ -987,12 +939,8 @@ async def test_patio_application_disables_heartbeat_after_offboard_signal(monkey
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
 
     path = tmp_path / "events.yaml"
     path.write_text(
@@ -1173,12 +1121,8 @@ def test_application_reads_signal_interval_from_env(monkeypatch, tmp_path: Path)
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
 
     path = tmp_path / "events.yaml"
     path.write_text(
@@ -1202,16 +1146,16 @@ event_callbacks:
 
 
 def test_parse_downward_labels():
-    content = '\n'.join(
+    content = "\n".join(
         [
             'patio.com/router="offboard"',
             'rbg.workloads.x-k8s.io/role-name="engine"',
             'topology.kubernetes.io/zone="cn-shanghai-n"',
             'patio.com/escaped="say \\"hi\\" now"',
             'patio.com/backslash="path\\\\name"',
-            '# not a label',
-            'novalue=',
-            '',
+            "# not a label",
+            "novalue=",
+            "",
         ]
     )
 
@@ -1254,9 +1198,7 @@ async def test_file_signal_source_missing_file_is_empty(tmp_path: Path):
         async def clear(self, signal: str) -> None:
             raise AssertionError("should not be called")
 
-    source = FileSignalSource(
-        labels_path=tmp_path / "missing", clear_source=FakeClearSource()
-    )
+    source = FileSignalSource(labels_path=tmp_path / "missing", clear_source=FakeClearSource())
 
     assert await source.signals() == set()
 
@@ -1322,12 +1264,8 @@ def test_application_selects_file_signal_source(monkeypatch, tmp_path: Path):
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
 
     path = tmp_path / "events.yaml"
     path.write_text(
@@ -1360,6 +1298,7 @@ def test_application_rejects_unknown_signal_source(monkeypatch):
     with pytest.raises(ValueError, match="unsupported LIFECYCLE_SIGNAL_SOURCE"):
         KubernetesSignalLabelSource  # referenced for linters
         from patio.application import PatioApplication as _PatioApplication
+
         _PatioApplication._select_signal_source(())
 
 
@@ -1593,12 +1532,8 @@ async def test_application_preserves_external_callbacks(monkeypatch, tmp_path: P
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
     path = tmp_path / "events.yaml"
     path.write_text(
         """
@@ -1623,9 +1558,7 @@ event_callbacks:
 
 
 @pytest.mark.asyncio
-async def test_offboard_serializes_membership_and_suspends_heartbeat(
-    monkeypatch, tmp_path: Path
-):
+async def test_offboard_serializes_membership_and_suspends_heartbeat(monkeypatch, tmp_path: Path):
     events: list[str] = []
     remove_done = asyncio.Event()
 
@@ -1645,12 +1578,8 @@ async def test_offboard_serializes_membership_and_suspends_heartbeat(
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
     path = tmp_path / "events.yaml"
     path.write_text(
         """
@@ -1689,9 +1618,7 @@ event_callbacks:
 
 
 @pytest.mark.asyncio
-async def test_application_resumes_heartbeat_after_onboard_signal(
-    monkeypatch, tmp_path: Path
-):
+async def test_application_resumes_heartbeat_after_onboard_signal(monkeypatch, tmp_path: Path):
     add_calls: list[None] = []
 
     class FakeRouterAdapter:
@@ -1706,12 +1633,8 @@ async def test_application_resumes_heartbeat_after_onboard_signal(
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
     path = tmp_path / "events.yaml"
     path.write_text(
         """
@@ -1760,9 +1683,7 @@ event_callbacks:
 
 
 @pytest.mark.asyncio
-async def test_application_resumes_heartbeat_when_clear_fails(
-    monkeypatch, tmp_path: Path
-):
+async def test_application_resumes_heartbeat_when_clear_fails(monkeypatch, tmp_path: Path):
     add_calls: list[None] = []
     remove_calls: list[None] = []
 
@@ -1789,12 +1710,8 @@ async def test_application_resumes_heartbeat_when_clear_fails(
         async def ready(self) -> bool:
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
     path = tmp_path / "events.yaml"
     path.write_text(
         """
@@ -1855,9 +1772,7 @@ def test_application_rejects_missing_ri_name_in_cluster(monkeypatch):
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "kubernetes.default")
 
     with pytest.raises(ValueError, match="LIFECYCLE_RI_NAME is required"):
-        PatioApplication._select_signal_source(
-            (("patio.com/router=offboard", None),)
-        )
+        PatioApplication._select_signal_source((("patio.com/router=offboard", None),))
 
 
 def test_application_rejects_file_source_without_clear_config(monkeypatch):
@@ -1890,12 +1805,8 @@ def test_event_application_uses_fastapi_lifespan(monkeypatch, tmp_path: Path):
             calls.append("ready")
             return True
 
-    monkeypatch.setattr(
-        "patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter()
-    )
-    monkeypatch.setattr(
-        "patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe()
-    )
+    monkeypatch.setattr("patio.application.create_router_adapter", lambda topo_type, worker_info: FakeRouterAdapter())
+    monkeypatch.setattr("patio.application.create_engine_probe", lambda topo_type, worker_info: FakeEngineProbe())
     path = tmp_path / "events.yaml"
     path.write_text(
         """

@@ -1,0 +1,60 @@
+#!/bin/sh
+# Launcher shim for cross-environment delivery.
+#
+# pip writes bin/inferencekit's shebang as the absolute path of the interpreter
+# that ran the install, so a `pip install -t` tree staged into another container
+# cannot execute it. Installing this file over bin/inferencekit drops that
+# binding and runs the caller's own python3.
+#
+# It never rewrites the environment and never writes files: a missing premise
+# fails here instead of half-working downstream.
+
+self=$0
+case $self in
+  */*) dir=${self%/*} ;;
+  *) dir=. ;;
+esac
+if ! root=$(CDPATH= cd -- "$dir/.." 2>/dev/null && pwd); then
+  echo "inferencekit: cannot resolve the install root from $0" >&2
+  exit 1
+fi
+if [ ! -d "$root/inference_kit" ]; then
+  echo "inferencekit: $root is not an inference-kit install root" >&2
+  exit 1
+fi
+
+python=${IK_PYTHON:-python3}
+case $python in
+  -*)
+    echo "inferencekit: invalid interpreter: $python" >&2
+    exit 1
+    ;;
+  */*) resolved=$python ;;
+  *) resolved=$(command -v "$python" 2>/dev/null) || resolved= ;;
+esac
+if [ -z "$resolved" ] || [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
+  echo "inferencekit: interpreter not found: $python" >&2
+  exit 1
+fi
+
+found=0
+set -f
+IFS=:
+for entry in ${PYTHONPATH-}; do
+  while :; do
+    case $entry in
+      */) entry=${entry%/} ;;
+      *) break ;;
+    esac
+  done
+  [ "$entry" = "$root" ] && found=1
+done
+unset IFS
+set +f
+if [ "$found" -ne 1 ]; then
+  echo "inferencekit: PYTHONPATH must contain $root" >&2
+  exit 1
+fi
+
+[ "${IK_QUIET-}" = "1" ] || echo "inferencekit: python=$resolved root=$root" >&2
+exec "$resolved" -m inference_kit "$@"

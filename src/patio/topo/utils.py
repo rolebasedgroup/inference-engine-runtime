@@ -10,7 +10,7 @@ from typing import Optional
 
 import yaml
 
-from patio.envs import ROLE_INDEX, GROUP_NAME, ROLE_NAME, TOPO_CONFIG_FILE
+from patio.envs import GROUP_NAME, ROLE_INDEX, ROLE_NAME, TOPO_CONFIG_FILE
 from patio.logger import init_logger
 
 logger = init_logger(__name__)
@@ -128,10 +128,7 @@ def retry(func, args=(), kwargs=None, retry_times=3, interval=1):
         except Exception as e:
             last_exception = e  # Store the exception
             attempt_num = i + 1
-            logger.warning(
-                f"Attempt {attempt_num}/{retry_times} for '{func.__name__}' failed. "
-                f"Error: {e}"
-            )
+            logger.warning(f"Attempt {attempt_num}/{retry_times} for '{func.__name__}' failed. Error: {e}")
             if attempt_num < retry_times:  # Only sleep if more retries are pending
                 time.sleep(interval)
             else:
@@ -140,10 +137,7 @@ def retry(func, args=(), kwargs=None, retry_times=3, interval=1):
 
     # If the loop finishes, it means all attempts failed
     if last_exception:
-        logger.error(
-            f"All {retry_times} attempts for '{func.__name__}' failed. "
-            f"Last error: {last_exception}"
-        )
+        logger.error(f"All {retry_times} attempts for '{func.__name__}' failed. Last error: {last_exception}")
         raise last_exception  # Re-raise the last exception for the caller to handle
     else:
         # This branch should ideally not be reached if func always raises on failure
@@ -152,6 +146,4 @@ def retry(func, args=(), kwargs=None, retry_times=3, interval=1):
         # or if func somehow 'fails' without raising an Exception.
         # For robustness, we could raise a generic error or return a specific sentinel.
         # For now, consistent with raising if last_exception exists.
-        raise RuntimeError(
-            "Unexpected state in retry function: No exception recorded despite failure."
-        )
+        raise RuntimeError("Unexpected state in retry function: No exception recorded despite failure.")

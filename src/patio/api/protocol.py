@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # @Author: zibai.gj
-from typing import Optional, Dict, Any
+from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -60,9 +60,7 @@ class TopoTypeValidationMixin:
 
 
 class TopoRegisterRequest(NoExtraBaseModel, TopoTypeValidationMixin):
-    worker_info: Dict[str, Any] = Field(
-        ..., description="Dictionary containing worker-specific information."
-    )
+    worker_info: Dict[str, Any] = Field(..., description="Dictionary containing worker-specific information.")
 
     @model_validator(mode="before")
     @classmethod
@@ -82,9 +80,7 @@ class TopoRegisterRequest(NoExtraBaseModel, TopoTypeValidationMixin):
 
 
 class TopoUnRegisterRequest(NoExtraBaseModel, TopoTypeValidationMixin):
-    endpoint: str = Field(
-        ..., description="Worker endpoint, must be a non-empty string."
-    )
+    endpoint: str = Field(..., description="Worker endpoint, must be a non-empty string.")
 
     @model_validator(mode="before")
     @classmethod

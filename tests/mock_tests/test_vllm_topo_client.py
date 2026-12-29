@@ -133,10 +133,7 @@ def test_register_returns_false_for_proxy_error(mock_post, monkeypatch):
         "patio.topo.client.vllm_topo_client.utils.retry",
         side_effect=lambda func, **_: func(),
     ):
-        assert (
-            client.register("", {"type": "prefill", "instance": "localhost:8102"})
-            is False
-        )
+        assert client.register("", {"type": "prefill", "instance": "localhost:8102"}) is False
 
 
 def test_unregister_is_noop(monkeypatch):
