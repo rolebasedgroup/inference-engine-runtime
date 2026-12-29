@@ -12,13 +12,15 @@ import time
 import traceback
 from contextlib import asynccontextmanager
 from urllib.parse import urljoin
-from prometheus_client import REGISTRY
+
+import uvicorn
+from fastapi import FastAPI, Request
 
 from patio import envs
-from patio.application import PatioApplication, parse_worker_instance_info
-from patio.api.server_router import server_router
 from patio.api.lora_router import lora_router
 from patio.api.node_manager_router import node_manager_router
+from patio.api.server_router import server_router
+from patio.application import PatioApplication, parse_worker_instance_info
 from patio.config import (
     DEFAULT_PATIO_PORT,
     EXCLUDE_ENDPOINTS,
@@ -27,16 +29,10 @@ from patio.config import (
     canonical_topo_type,
 )
 from patio.logger import configure_logging, init_logger
-
 from patio.metrics.engine_collector import EngineCollector
 from patio.metrics.engine_metric_rules import get_metric_standard_rules
 from patio.metrics.metrics import REQUEST_COUNT, REQUEST_LATENCY, patio_registry
-
 from patio.topo.client.base_topo_client import GroupTopoClient
-
-from fastapi import FastAPI, Request
-import uvicorn
-
 from patio.topo.factory import create_topo_client
 from patio.topo.status import set_fatal_error
 
@@ -78,12 +74,8 @@ async def metrics_middleware(request: Request, call_next):
 
 def _init_metrics(scrape_metrics: bool):
     if scrape_metrics and envs.INFERENCE_ENGINE_ENDPOINT:
-        scrape_endpoint = urljoin(
-            envs.INFERENCE_ENGINE_ENDPOINT, envs.METRIC_SCRAPE_PATH
-        )
-        engine_collector = EngineCollector(
-            scrape_endpoint, get_metric_standard_rules(envs.INFERENCE_ENGINE)
-        )
+        scrape_endpoint = urljoin(envs.INFERENCE_ENGINE_ENDPOINT, envs.METRIC_SCRAPE_PATH)
+        engine_collector = EngineCollector(scrape_endpoint, get_metric_standard_rules(envs.INFERENCE_ENGINE))
         patio_registry.register(engine_collector)
 
 
@@ -94,9 +86,7 @@ def stop_topo_client_signal_handler(signal, frame):
     sys.exit(0)
 
 
-def run_topo_client(
-    worker_instance_info: str, install_signal_handlers: bool = True
-) -> GroupTopoClient:
+def run_topo_client(worker_instance_info: str, install_signal_handlers: bool = True) -> GroupTopoClient:
     logger = init_logger(__name__)
     logger.info("Starting Patio TopoClient...")
     logger.info(f"worker instance info: {worker_instance_info}")
@@ -105,16 +95,15 @@ def run_topo_client(
     try:
         worker_dict = json.loads(worker_instance_info)
     except json.decoder.JSONDecodeError as e:
-        logger.error(
-            f"Failed to decode worker instance info: {worker_instance_info}: {e}"
-        )
+        logger.error(f"Failed to decode worker instance info: {worker_instance_info}: {e}")
         sys.exit(1)
 
     if not worker_dict.get("topo_type"):
         topo_type = envs.TOPO_TYPE
         if not topo_type:
             logger.error(
-                f"No topo_type defined for worker instance, either --instance-info or env variable TOPO_TYPE should be set"
+                "No topo_type defined for worker instance, either --instance-info "
+                "or env variable TOPO_TYPE should be set"
             )
             sys.exit(1)
         logger.info(f"Found topo type from env variable TOPO_TYPE: {topo_type}")
@@ -124,9 +113,7 @@ def run_topo_client(
         global topo_client
         worker_info = worker_dict["data"]
         if worker_info is None:
-            logger.error(
-                f'No worker info found for worker instance info, please set "data" field in instance info'
-            )
+            logger.error('No worker info found for worker instance info, please set "data" field in instance info')
             sys.exit(1)
         topo_client = create_topo_client(worker_dict["topo_type"], worker_info)
         topo_client.wait_engine_ready(worker_info)
@@ -271,10 +258,7 @@ async def _motor_lifespan(client, worker_info: dict, host: str, port: int, logge
 
     async def _start_client():
         if not await asyncio.to_thread(_wait_for_local_port, host, port):
-            message = (
-                "agent port {}:{} did not open; Motor Controller adoption "
-                "skipped".format(host, port)
-            )
+            message = "agent port {}:{} did not open; Motor Controller adoption skipped".format(host, port)
             logger.error(message)
             set_fatal_error(message)
             return
@@ -284,9 +268,7 @@ async def _motor_lifespan(client, worker_info: dict, host: str, port: int, logge
             await asyncio.to_thread(_start_motor_client, client, worker_info, logger)
         except Exception as exc:
             logger.exception("failed to start Motor Controller topology client")
-            set_fatal_error(
-                "Motor Controller topology client failed to start: {}".format(exc)
-            )
+            set_fatal_error("Motor Controller topology client failed to start: {}".format(exc))
 
     task = asyncio.create_task(_start_client(), name="patio-motor-adopt")
     try:
@@ -326,9 +308,7 @@ def _configure_motor_topo_client(
             "Pass --ssl-certfile/--ssl-keyfile to serve the agent port over TLS"
         )
 
-    app.router.lifespan_context = lambda _app: _motor_lifespan(
-        topo_client, worker_info, host, port, logger
-    )
+    app.router.lifespan_context = lambda _app: _motor_lifespan(topo_client, worker_info, host, port, logger)
     logger.info("Motor Controller adoption configured for the lifespan startup")
 
 
@@ -356,9 +336,7 @@ def main():
         help="Enable FastAPI docs",
     )
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to listen on")
-    parser.add_argument(
-        "--port", type=int, default=DEFAULT_PATIO_PORT, help="Port to listen on"
-    )
+    parser.add_argument("--port", type=int, default=DEFAULT_PATIO_PORT, help="Port to listen on")
     parser.add_argument("--instance-info", type=str, default="", help="instance info")
     parser.add_argument(
         "--ssl-certfile",
@@ -397,9 +375,7 @@ def main():
     logger.info("Use %s to start up runtime server", args)
 
     if args.events_config and not args.instance_info:
-        logger.error(
-            "--events-config requires --instance-info to select the engine and worker"
-        )
+        logger.error("--events-config requires --instance-info to select the engine and worker")
         sys.exit(1)
 
     try:
@@ -430,9 +406,7 @@ def main():
                 # Configuration errors are startup failures: exiting lets
                 # the orchestrator surface them (CrashLoopBackOff) instead
                 # of a healthy-looking Pod that never adopts.
-                logger.error(
-                    "Failed to configure Motor Controller topology client: %s", exc
-                )
+                logger.error("Failed to configure Motor Controller topology client: %s", exc)
                 sys.exit(1)
         else:
             run_topo_client(args.instance_info)

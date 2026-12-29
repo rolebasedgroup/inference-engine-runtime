@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # @Author: zibai.gj
-from prometheus_client import Histogram, Counter, CollectorRegistry
+from prometheus_client import CollectorRegistry, Counter, Histogram
 
 patio_registry = CollectorRegistry()
 

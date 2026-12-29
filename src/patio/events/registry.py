@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import TypeVar
 
-
 EventCallback = Callable[[], Awaitable[None]]
 
 callback_plugins: dict[str, EventCallback] = {}
@@ -13,9 +12,7 @@ callback_plugins: dict[str, EventCallback] = {}
 _T = TypeVar("_T", bound=EventCallback)
 
 
-def register_callback(
-    name: str, registry: MutableMapping[str, EventCallback] | None = None
-) -> Callable[[_T], _T]:
+def register_callback(name: str, registry: MutableMapping[str, EventCallback] | None = None) -> Callable[[_T], _T]:
     """Register an async callback under a unique name.
 
     When ``registry`` is provided the callback is registered locally instead of

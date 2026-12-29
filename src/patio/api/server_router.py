@@ -2,7 +2,7 @@
 # @Author: zibai.gj
 
 from fastapi import APIRouter
-from prometheus_client import generate_latest, CONTENT_TYPE_LATEST, REGISTRY
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.responses import JSONResponse, Response
 
 from patio.logger import init_logger
@@ -34,9 +34,7 @@ async def health():
     # rejected adopt) must be visible to the orchestrator, not just in logs.
     fatal = get_fatal_error()
     if fatal is not None:
-        return JSONResponse(
-            status_code=503, content={"status": "error", "error": fatal}
-        )
+        return JSONResponse(status_code=503, content={"status": "error", "error": fatal})
     return JSONResponse(status_code=200, content={"status": "ok"})
 
 
@@ -50,7 +48,5 @@ async def ready():
     # configuration error a restart cannot fix.
     fatal = get_fatal_error()
     if fatal is not None:
-        return JSONResponse(
-            status_code=503, content={"status": "not_ready", "error": fatal}
-        )
+        return JSONResponse(status_code=503, content={"status": "not_ready", "error": fatal})
     return JSONResponse(status_code=200, content={"status": "ok"})

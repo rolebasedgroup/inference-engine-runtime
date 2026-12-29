@@ -3,11 +3,11 @@
 Tests for the base engine functionality.
 """
 
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-from patio.engine.base import inference_engine, _is_url_ready
-from patio.api.protocol import LoadLoraAdapterRequest, UnLoadLoraAdapterRequest
+import pytest
+
+from patio.engine.base import _is_url_ready, inference_engine
 
 
 def test_inference_engine_vllm():
@@ -45,9 +45,7 @@ def test_inference_engine_missing_config():
         mock_envs.INFERENCE_ENGINE_VERSION = "v1.0"
         mock_envs.INFERENCE_ENGINE_ENDPOINT = "http://test-endpoint"
 
-        with pytest.raises(
-            ValueError, match="Inference engine or version or endpoint is not set"
-        ):
+        with pytest.raises(ValueError, match="Inference engine or version or endpoint is not set"):
             inference_engine()
 
 

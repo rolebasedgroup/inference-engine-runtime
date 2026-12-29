@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import quote
 
 import httpx
-from urllib.parse import quote
 
 from patio import envs
 from patio.adapters.router.base import (
@@ -29,9 +29,7 @@ class SGLangRouterAdapter(RouterAdapter):
         router_role = envs.ROUTER_ROLE_NAME
         router_port = envs.ROUTER_PORT
         if not group_name or not router_role or not router_port:
-            raise RuntimeError(
-                "RBG_GROUP_NAME, ROUTER_ROLE_NAME, and ROUTER_PORT are required"
-            )
+            raise RuntimeError("RBG_GROUP_NAME, ROUTER_ROLE_NAME, and ROUTER_PORT are required")
         return f"{group_name}-{router_role}-0.s-{group_name}-{router_role}:{router_port}"
 
     @property
@@ -45,9 +43,7 @@ class SGLangRouterAdapter(RouterAdapter):
         role_name = envs.ROLE_NAME
         role_index = envs.ROLE_INDEX
         if not group_name or not role_name or not role_index:
-            raise RuntimeError(
-                "POD_IP or RBG_GROUP_NAME, RBG_ROLE_NAME, and RBG_ROLE_INDEX are required"
-            )
+            raise RuntimeError("POD_IP or RBG_GROUP_NAME, RBG_ROLE_NAME, and RBG_ROLE_INDEX are required")
         return f"{group_name}-{role_name}-{role_index}.s-{group_name}-{role_name}:{port}"
 
     async def add(self) -> bool:
@@ -55,9 +51,7 @@ class SGLangRouterAdapter(RouterAdapter):
         payload["url"] = f"http://{self.worker_endpoint}"
         payload.pop("port", None)
 
-        async with httpx.AsyncClient(
-            timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_REGISTER_TIMEOUT)
-        ) as client:
+        async with httpx.AsyncClient(timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_REGISTER_TIMEOUT)) as client:
             response = await client.post(
                 f"http://{self.router_endpoint}/workers",
                 json=payload,
@@ -77,14 +71,10 @@ class SGLangRouterAdapter(RouterAdapter):
         0.3.0+ use a UUID. Matching by URL works for both.
         """
 
-        async with httpx.AsyncClient(
-            timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_REGISTER_TIMEOUT)
-        ) as client:
+        async with httpx.AsyncClient(timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_REGISTER_TIMEOUT)) as client:
             response = await client.get(f"http://{self.router_endpoint}/workers")
         if response.status_code != 200:
-            raise RuntimeError(
-                f"failed to list router workers: HTTP {response.status_code}"
-            )
+            raise RuntimeError(f"failed to list router workers: HTTP {response.status_code}")
         expected_url = f"http://{self.worker_endpoint}"
         for worker in response.json().get("workers", []):
             if not isinstance(worker, dict):
@@ -110,9 +100,7 @@ class SGLangRouterAdapter(RouterAdapter):
             # This worker URL is not registered; offboard is complete.
             return True
         encoded_id = quote(worker_id, safe="")
-        async with httpx.AsyncClient(
-            timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_REGISTER_TIMEOUT)
-        ) as client:
+        async with httpx.AsyncClient(timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_REGISTER_TIMEOUT)) as client:
             response = await client.delete(
                 f"http://{self.router_endpoint}/workers/{encoded_id}",
             )

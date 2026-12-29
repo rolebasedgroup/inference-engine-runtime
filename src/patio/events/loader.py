@@ -10,7 +10,6 @@ import yaml
 from patio.events.models import EventCallbacksConfig, parse_event_callbacks
 from patio.events.registry import EventCallback, callback_plugins
 
-
 ResolvedEventBindings = tuple[
     tuple[EventCallback, ...], tuple[EventCallback, ...], tuple[tuple[str, EventCallback], ...]
 ]
@@ -34,9 +33,7 @@ def resolve_event_callbacks(
 
     start_callbacks = tuple(registry[name] for name in config.start)
     end_callbacks = tuple(registry[name] for name in config.end)
-    hook_bindings = tuple(
-        (binding.signal, registry[binding.callback]) for binding in config.hook
-    )
+    hook_bindings = tuple((binding.signal, registry[binding.callback]) for binding in config.hook)
     return start_callbacks, end_callbacks, hook_bindings
 
 

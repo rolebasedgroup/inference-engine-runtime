@@ -3,11 +3,12 @@
 Tests for the SGLang engine implementation.
 """
 
-import pytest
-from unittest.mock import patch, AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from patio.engine.sglang_engine import SGLangInferenceEngine
+import pytest
+
 from patio.api.protocol import LoadLoraAdapterRequest, UnLoadLoraAdapterRequest
+from patio.engine.sglang_engine import SGLangInferenceEngine
 
 
 @pytest.fixture
@@ -28,9 +29,7 @@ async def test_sglang_load_lora_adapter_success(sglang_engine):
         mock_client.post = AsyncMock(return_value=mock_response)
 
         # Prepare the request
-        request = LoadLoraAdapterRequest(
-            lora_name="test-adapter", lora_path="/path/to/adapter"
-        )
+        request = LoadLoraAdapterRequest(lora_name="test-adapter", lora_path="/path/to/adapter")
 
         # Call the method
         result = await sglang_engine.load_lora_adapter(request)
@@ -52,9 +51,7 @@ async def test_sglang_load_lora_adapter_http_error(sglang_engine):
         mock_client.post = AsyncMock(return_value=mock_response)
 
         # Prepare the request
-        request = LoadLoraAdapterRequest(
-            lora_name="test-adapter", lora_path="/path/to/adapter"
-        )
+        request = LoadLoraAdapterRequest(lora_name="test-adapter", lora_path="/path/to/adapter")
 
         # Call the method
         result = await sglang_engine.load_lora_adapter(request)
@@ -72,9 +69,7 @@ async def test_sglang_load_lora_adapter_exception(sglang_engine):
         mock_client.post.side_effect = Exception("Network error")
 
         # Prepare the request
-        request = LoadLoraAdapterRequest(
-            lora_name="test-adapter", lora_path="/path/to/adapter"
-        )
+        request = LoadLoraAdapterRequest(lora_name="test-adapter", lora_path="/path/to/adapter")
 
         # Call the method
         result = await sglang_engine.load_lora_adapter(request)

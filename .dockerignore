@@ -12,6 +12,7 @@ dist
 tests
 doc
 proposals
+inference-kit
 api
 engine
 metrics

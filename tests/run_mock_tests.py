@@ -3,9 +3,9 @@
 Test runner script for the patio module.
 """
 
+import os
 import subprocess
 import sys
-import os
 from pathlib import Path
 
 

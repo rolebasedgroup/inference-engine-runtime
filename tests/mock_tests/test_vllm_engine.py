@@ -3,11 +3,12 @@
 Tests for the VLLM engine implementation.
 """
 
-import pytest
-from unittest.mock import patch, AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from patio.engine.vllm_engine import VLLMInferenceEngine
+import pytest
+
 from patio.api.protocol import LoadLoraAdapterRequest, UnLoadLoraAdapterRequest
+from patio.engine.vllm_engine import VLLMInferenceEngine
 
 
 @pytest.fixture
@@ -28,9 +29,7 @@ async def test_vllm_load_lora_adapter_success(vllm_engine):
         mock_client.post = AsyncMock(return_value=mock_response)
 
         # Prepare the request
-        request = LoadLoraAdapterRequest(
-            lora_name="test-adapter", lora_path="/path/to/adapter"
-        )
+        request = LoadLoraAdapterRequest(lora_name="test-adapter", lora_path="/path/to/adapter")
 
         # Call the method
         result = await vllm_engine.load_lora_adapter(request)
@@ -52,9 +51,7 @@ async def test_vllm_load_lora_adapter_http_error(vllm_engine):
         mock_client.post = AsyncMock(return_value=mock_response)
 
         # Prepare the request
-        request = LoadLoraAdapterRequest(
-            lora_name="test-adapter", lora_path="/path/to/adapter"
-        )
+        request = LoadLoraAdapterRequest(lora_name="test-adapter", lora_path="/path/to/adapter")
 
         # Call the method
         result = await vllm_engine.load_lora_adapter(request)
@@ -72,9 +69,7 @@ async def test_vllm_load_lora_adapter_exception(vllm_engine):
         mock_client.post.side_effect = Exception("Network error")
 
         # Prepare the request
-        request = LoadLoraAdapterRequest(
-            lora_name="test-adapter", lora_path="/path/to/adapter"
-        )
+        request = LoadLoraAdapterRequest(lora_name="test-adapter", lora_path="/path/to/adapter")
 
         # Call the method
         result = await vllm_engine.load_lora_adapter(request)

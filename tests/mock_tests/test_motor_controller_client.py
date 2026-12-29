@@ -110,16 +110,12 @@ def _adopt_payload(instance_id=7, ids=(0,), ip="10.0.0.8", port="8000", state="a
         "instance_id": instance_id,
         "state": state,
         "already_managed": False,
-        "endpoints": [
-            {"id": endpoint_id, "ip": ip, "business_port": port} for endpoint_id in ids
-        ],
+        "endpoints": [{"id": endpoint_id, "ip": ip, "business_port": port} for endpoint_id in ids],
     }
 
 
 def _client(monkeypatch, **worker_info):
-    monkeypatch.setattr(
-        MotorControllerTopoClient, "_ensure_worker", lambda self: None
-    )
+    monkeypatch.setattr(MotorControllerTopoClient, "_ensure_worker", lambda self: None)
     info = {"type": "prefill", "model_name": "glm", "port": "8000"}
     info.update(worker_info)
     return MotorControllerTopoClient(info)
@@ -141,10 +137,7 @@ def test_controller_endpoint_falls_back_to_rbg_dns(monkeypatch):
     monkeypatch.setenv("MOTOR_CONTROLLER_PORT", "1030")
     reload(envs)
 
-    assert (
-        get_controller_endpoint({})
-        == "demo-controller-0.s-demo-controller:1030"
-    )
+    assert get_controller_endpoint({}) == "demo-controller-0.s-demo-controller:1030"
 
 
 def test_controller_endpoint_supports_https_and_ca(monkeypatch):
@@ -327,9 +320,7 @@ def test_parallel_config_defaults_dp_to_endpoint_count():
 
 
 def test_parallel_config_derives_world_size_from_device_num():
-    config = get_parallel_config(
-        {"parallel_config": {"tp_size": 4}, "device_num": 8}, 2
-    )
+    config = get_parallel_config({"parallel_config": {"tp_size": 4}, "device_num": 8}, 2)
 
     assert config == {
         "dp_size": 2,
@@ -383,18 +374,14 @@ def test_single_endpoint_mode_requires_id_zero_and_device_num(monkeypatch):
 
 
 def test_factory_creates_motor_controller_client():
-    client = create_topo_client(
-        "motor-controller", {"type": "prefill", "model_name": "glm"}
-    )
+    client = create_topo_client("motor-controller", {"type": "prefill", "model_name": "glm"})
 
     assert isinstance(client, MotorControllerTopoClient)
 
 
 def test_factory_accepts_underscore_alias():
     for spelling in ("MotorController", "motor_controller"):
-        client = create_topo_client(
-            spelling, {"type": "decode", "model_name": "glm"}
-        )
+        client = create_topo_client(spelling, {"type": "decode", "model_name": "glm"})
         assert isinstance(client, MotorControllerTopoClient)
 
 
@@ -450,9 +437,7 @@ def test_adopt_body_carries_no_lifecycle_fields(mock_post, mock_get, monkeypatch
     assert client.register("", {}) is True
 
     body = mock_post.call_args.kwargs["json"]
-    assert mock_post.call_args.args[0] == (
-        "http://demo-controller-0.s-demo-controller:1026/controller/adopt_instance"
-    )
+    assert mock_post.call_args.args[0] == ("http://demo-controller-0.s-demo-controller:1026/controller/adopt_instance")
     assert body["job_name"] == "demo-prefill"
     assert body["agent_type"] == "external"
     assert body["agent_capabilities"] == ["status"]
@@ -469,16 +454,12 @@ def test_adopt_body_carries_no_lifecycle_fields(mock_post, mock_get, monkeypatch
 @patch("patio.topo.client.motor_controller_client.requests.post")
 def test_adopt_sends_explicit_ip_for_host_network(mock_post, mock_get, monkeypatch):
     mock_get.return_value = _response(200)
-    mock_post.return_value = _response(
-        200, _adopt_payload(ip="192.168.1.9", port="8000")
-    )
+    mock_post.return_value = _response(200, _adopt_payload(ip="192.168.1.9", port="8000"))
 
     client = _client(monkeypatch, instance="192.168.1.9:8000")
     assert client.register("", {}) is True
 
-    assert mock_post.call_args.kwargs["json"]["endpoints"] == [
-        {"business_port": "8000", "ip": "192.168.1.9"}
-    ]
+    assert mock_post.call_args.kwargs["json"]["endpoints"] == [{"business_port": "8000", "ip": "192.168.1.9"}]
 
 
 @patch("patio.topo.client.motor_controller_client.requests.get")
@@ -500,9 +481,7 @@ def test_adopt_persists_identity_and_reuses_it(mock_post, mock_get, monkeypatch,
     assert (restarted.instance_id, restarted.endpoint_ids) == (11, [4])
 
 
-def test_persisted_identity_is_ignored_for_a_different_job(
-    monkeypatch, tmp_path, caplog
-):
+def test_persisted_identity_is_ignored_for_a_different_job(monkeypatch, tmp_path, caplog):
     (tmp_path / "motor-state.json").write_text(
         json.dumps(
             {
@@ -522,9 +501,7 @@ def test_persisted_identity_is_ignored_for_a_different_job(
 
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_replaced_pod_reuses_endpoint_ids_but_not_instance_id(
-    mock_post, mock_get, monkeypatch, tmp_path, caplog
-):
+def test_replaced_pod_reuses_endpoint_ids_but_not_instance_id(mock_post, mock_get, monkeypatch, tmp_path, caplog):
     monkeypatch.setenv("POD_IP", "10.0.0.9")
     reload(envs)
     (tmp_path / "motor-state.json").write_text(
@@ -547,9 +524,7 @@ def test_replaced_pod_reuses_endpoint_ids_but_not_instance_id(
     assert "reusing persisted endpoint_ids=[4]" in caplog.text
 
     mock_get.return_value = _response(200)
-    mock_post.return_value = _response(
-        200, _adopt_payload(ip="10.0.0.9", instance_id=12, ids=[4])
-    )
+    mock_post.return_value = _response(200, _adopt_payload(ip="10.0.0.9", instance_id=12, ids=[4]))
     assert client.register("", {}) is True
     body = mock_post.call_args.kwargs["json"]
     assert "instance_id" not in body
@@ -559,9 +534,7 @@ def test_replaced_pod_reuses_endpoint_ids_but_not_instance_id(
 
 def test_state_file_records_topology_fingerprint(monkeypatch, tmp_path, caplog):
     with caplog.at_level("WARNING"):
-        client = _client(
-            monkeypatch, parallel_config={"tp_size": 8}, device_num=8
-        )
+        client = _client(monkeypatch, parallel_config={"tp_size": 8}, device_num=8)
         client.instance_id = 5
         client.endpoint_ids = [0]
         client._persist_state()
@@ -597,9 +570,7 @@ def test_engine_not_ready_skips_adoption(mock_post, mock_get, monkeypatch):
 @patch("patio.topo.client.motor_controller_client.requests.post")
 def test_missing_model_name_skips_adoption(mock_post, mock_get, monkeypatch):
     mock_get.side_effect = lambda url, **kwargs: (
-        _response(200)
-        if url.endswith("/health")
-        else _response(200, {"data": [{"id": "a"}, {"id": "b"}]})
+        _response(200) if url.endswith("/health") else _response(200, {"data": [{"id": "a"}, {"id": "b"}]})
     )
 
     client = _client(monkeypatch, model_name=None)
@@ -644,14 +615,10 @@ def test_adopt_409_retries_without_stale_identity(mock_post, mock_get, monkeypat
 
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_adopt_maps_ids_by_position_when_address_changes(
-    mock_post, mock_get, monkeypatch
-):
+def test_adopt_maps_ids_by_position_when_address_changes(mock_post, mock_get, monkeypatch):
     mock_get.return_value = _response(200)
     # Proxy rewrites the business IP, so the address does not round-trip.
-    mock_post.return_value = _response(
-        200, _adopt_payload(instance_id=5, ids=[9], ip="10.255.0.1")
-    )
+    mock_post.return_value = _response(200, _adopt_payload(instance_id=5, ids=[9], ip="10.255.0.1"))
 
     client = _client(monkeypatch)
     assert client.register("", {}) is True
@@ -687,9 +654,7 @@ def test_heartbeat_reports_one_status_per_endpoint_id(mock_post, mock_get, monke
     mock_post.return_value = _response(200)
     assert client.register("", {}) is True
 
-    assert mock_post.call_args.args[0] == (
-        "http://demo-controller-0.s-demo-controller:1026/controller/heartbeat"
-    )
+    assert mock_post.call_args.args[0] == ("http://demo-controller-0.s-demo-controller:1026/controller/heartbeat")
     body = mock_post.call_args.kwargs["json"]
     assert body == {
         "job_name": "demo-prefill",
@@ -701,9 +666,7 @@ def test_heartbeat_reports_one_status_per_endpoint_id(mock_post, mock_get, monke
 
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_heartbeat_marks_unreachable_endpoint_abnormal(
-    mock_post, mock_get, monkeypatch
-):
+def test_heartbeat_marks_unreachable_endpoint_abnormal(mock_post, mock_get, monkeypatch):
     mock_get.return_value = _response(200)
     mock_post.return_value = _response(200, _adopt_payload(instance_id=7, ids=[3]))
 
@@ -839,8 +802,7 @@ def test_configure_motor_client_is_eager_and_advertises_listen_port(monkeypatch)
     original_lifespan = app_module.app.router.lifespan_context
     try:
         app_module._configure_motor_topo_client(
-            '{"topo_type": "motor-controller", "data": '
-            '{"type": "prefill", "model_name": "glm", "port": "8000"}}',
+            '{"topo_type": "motor-controller", "data": {"type": "prefill", "model_name": "glm", "port": "8000"}}',
             "0.0.0.0",
             18091,
             init_logger(__name__),
@@ -880,8 +842,7 @@ def test_configure_motor_client_config_error_is_startup_failure(monkeypatch):
         )
     with pytest.raises(ValueError, match="does not match --port"):
         app_module._configure_motor_topo_client(
-            '{"topo_type": "motor-controller", "data": {"type": "prefill",'
-            ' "model_name": "glm", "agent_port": "9091"}}',
+            '{"topo_type": "motor-controller", "data": {"type": "prefill", "model_name": "glm", "agent_port": "9091"}}',
             "0.0.0.0",
             18091,
             init_logger(__name__),
@@ -892,9 +853,7 @@ def test_ssl_kwargs_require_a_pair_of_existing_files(tmp_path):
     from patio.app import _resolve_ssl_kwargs
 
     assert _resolve_ssl_kwargs("", "") == {}
-    with pytest.raises(
-        ValueError, match="MOTOR_AGENT_TLS_CERTFILE / MOTOR_AGENT_TLS_KEYFILE"
-    ):
+    with pytest.raises(ValueError, match="MOTOR_AGENT_TLS_CERTFILE / MOTOR_AGENT_TLS_KEYFILE"):
         _resolve_ssl_kwargs("cert.pem", "")
     with pytest.raises(ValueError, match="not found"):
         _resolve_ssl_kwargs(str(tmp_path / "cert.pem"), str(tmp_path / "key.pem"))
@@ -950,9 +909,7 @@ async def test_lifespan_defers_adopt_until_port_listens_and_unregisters_last(
     client = _FakeMotorClient()
     EXIT_EVENT.clear()
     try:
-        async with app_module._motor_lifespan(
-            client, {"type": "prefill"}, "0.0.0.0", 9091, init_logger(__name__)
-        ):
+        async with app_module._motor_lifespan(client, {"type": "prefill"}, "0.0.0.0", 9091, init_logger(__name__)):
             await asyncio.sleep(0.1)
             assert client.calls == []  # adopt deferred: port not listening yet
             port_gate.set()
@@ -981,9 +938,7 @@ async def test_lifespan_port_never_opens_records_fatal_error(monkeypatch):
     client = _FakeMotorClient()
     EXIT_EVENT.clear()
     try:
-        async with app_module._motor_lifespan(
-            client, {"type": "prefill"}, "0.0.0.0", 9091, init_logger(__name__)
-        ):
+        async with app_module._motor_lifespan(client, {"type": "prefill"}, "0.0.0.0", 9091, init_logger(__name__)):
             await asyncio.sleep(0.1)
             assert "register" not in client.calls
             assert "did not open" in get_fatal_error()
@@ -999,9 +954,7 @@ async def test_lifespan_port_never_opens_records_fatal_error(monkeypatch):
 @patch("patio.topo.client.motor_controller_client.time.sleep")
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_adopt_503_retries_with_exponential_backoff(
-    mock_post, mock_get, mock_sleep, monkeypatch
-):
+def test_adopt_503_retries_with_exponential_backoff(mock_post, mock_get, mock_sleep, monkeypatch):
     monkeypatch.setenv("MOTOR_ADOPT_RETRY_INTERVAL", "2")
     monkeypatch.setenv("MOTOR_ADOPT_RETRY_TIMES", "4")
     reload(envs)
@@ -1042,9 +995,7 @@ def test_adopt_backoff_is_capped_by_env(mock_post, mock_get, mock_sleep, monkeyp
 @pytest.mark.parametrize("status", [404, 405])
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_adopt_old_controller_404_405_is_terminal(
-    mock_post, mock_get, monkeypatch, status
-):
+def test_adopt_old_controller_404_405_is_terminal(mock_post, mock_get, monkeypatch, status):
     mock_get.return_value = _response(200)
     mock_post.return_value = _response(status, text="not found")
 
@@ -1072,9 +1023,7 @@ def test_adopt_409_without_identity_is_terminal(mock_post, mock_get, monkeypatch
 
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_adopt_409_single_endpoint_retry_keeps_id_zero(
-    mock_post, mock_get, monkeypatch
-):
+def test_adopt_409_single_endpoint_retry_keeps_id_zero(mock_post, mock_get, monkeypatch):
     mock_get.return_value = _response(200)
     mock_post.side_effect = [
         _response(409, text='{"detail": "instance_id_conflict"}'),
@@ -1095,9 +1044,7 @@ def test_adopt_409_single_endpoint_retry_keeps_id_zero(
 
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_adopt_409_retry_reapplies_pinned_endpoint_ids(
-    mock_post, mock_get, monkeypatch
-):
+def test_adopt_409_retry_reapplies_pinned_endpoint_ids(mock_post, mock_get, monkeypatch):
     monkeypatch.setenv("MOTOR_INSTANCE_ID", "3")
     monkeypatch.setenv("MOTOR_ENDPOINT_IDS", "5")
     reload(envs)
@@ -1121,9 +1068,7 @@ def test_adopt_409_retry_reapplies_pinned_endpoint_ids(
 
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_heartbeat_forwards_initial_for_unreachable_engine(
-    mock_post, mock_get, monkeypatch
-):
+def test_heartbeat_forwards_initial_for_unreachable_engine(mock_post, mock_get, monkeypatch):
     mock_get.return_value = _response(200)
     mock_post.return_value = _response(200, _adopt_payload(instance_id=7, ids=[3]))
     client = _client(monkeypatch)
@@ -1138,9 +1083,7 @@ def test_heartbeat_forwards_initial_for_unreachable_engine(
 
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_abnormal_debounce_threshold_comes_from_env(
-    mock_post, mock_get, monkeypatch
-):
+def test_abnormal_debounce_threshold_comes_from_env(mock_post, mock_get, monkeypatch):
     monkeypatch.setenv("MOTOR_ABNORMAL_THRESHOLD", "3")
     reload(envs)
     mock_get.return_value = _response(200)
@@ -1191,9 +1134,7 @@ def test_explicit_endpoint_ids_silence_replacement_warning(monkeypatch, caplog):
 
 @patch("patio.topo.client.motor_controller_client.requests.get")
 @patch("patio.topo.client.motor_controller_client.requests.post")
-def test_fatal_adopt_fails_health_ready_and_probe(
-    mock_post, mock_get, monkeypatch
-):
+def test_fatal_adopt_fails_health_ready_and_probe(mock_post, mock_get, monkeypatch):
     import asyncio
 
     from patio.api.server_router import health, ready

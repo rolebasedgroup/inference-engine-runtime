@@ -4,6 +4,15 @@
 
 > A Python-based sidecar runtime for AI inference engines on Kubernetes. Patio provides a unified interface between workload controllers (such as [RoleBasedGroup](https://github.com/sgl-project/rbg)) and inference engines like SGLang and vLLM.
 
+## Repository layout
+
+This repository hosts two independent projects. They share no code, no package and no constants; each one builds, tests and ships on its own, and each documents its own build in its README.
+
+| Project | What it is |
+|---|---|
+| Repository root | Patio — the runtime control-plane sidecar described below. Ships as its own container image. |
+| [`inference-kit/`](inference-kit/) | A non-intrusive, tiered optimization kit for SGLang and vLLM — a zero-dependency wheel staged as a mountable directory and injected into the engine container through `PYTHONPATH`. |
+
 ## Overview
 
 Patio is a lightweight FastAPI server that runs alongside inference engine containers and provides:

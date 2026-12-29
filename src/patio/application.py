@@ -54,47 +54,21 @@ class PatioApplication:
                 "topology type 'motor-controller' implements the Motor Controller "
                 "adopt protocol in the topo client; run Patio without --events-config"
             )
-        self.poll_interval = (
-            poll_interval
-            if poll_interval is not None
-            else envs.get_event_poll_interval()
-        )
+        self.poll_interval = poll_interval if poll_interval is not None else envs.get_event_poll_interval()
         self.heartbeat_interval = (
-            heartbeat_interval
-            if heartbeat_interval is not None
-            else float(envs.HEARTBEAT_INTERVAL)
+            heartbeat_interval if heartbeat_interval is not None else float(envs.HEARTBEAT_INTERVAL)
         )
-        self.retry_times = (
-            retry_times
-            if retry_times is not None
-            else envs.get_event_callback_retry_times()
-        )
+        self.retry_times = retry_times if retry_times is not None else envs.get_event_callback_retry_times()
         self.retry_times = max(1, int(self.retry_times))
-        self.retry_interval = (
-            retry_interval
-            if retry_interval is not None
-            else envs.get_event_callback_retry_interval()
-        )
-        self.signal_interval = (
-            signal_interval
-            if signal_interval is not None
-            else envs.get_event_signal_interval()
-        )
+        self.retry_interval = retry_interval if retry_interval is not None else envs.get_event_callback_retry_interval()
+        self.signal_interval = signal_interval if signal_interval is not None else envs.get_event_signal_interval()
         self.end_retry_times = (
-            end_retry_times
-            if end_retry_times is not None
-            else envs.get_event_end_callback_retry_times()
+            end_retry_times if end_retry_times is not None else envs.get_event_end_callback_retry_times()
         )
         self.end_retry_interval = (
-            end_retry_interval
-            if end_retry_interval is not None
-            else envs.get_event_end_callback_retry_interval()
+            end_retry_interval if end_retry_interval is not None else envs.get_event_end_callback_retry_interval()
         )
-        self.end_timeout = (
-            end_timeout
-            if end_timeout is not None
-            else envs.get_event_end_callback_timeout()
-        )
+        self.end_timeout = end_timeout if end_timeout is not None else envs.get_event_end_callback_timeout()
 
         self._stop_event = asyncio.Event()
         self._loop_task: asyncio.Task | None = None
@@ -118,14 +92,8 @@ class PatioApplication:
             register_vllm_callbacks(self.router_adapter, self.engine_probe, plugins)
         else:
             raise ValueError(f"unsupported topology type: {topo_type}")
-        start_callbacks, end_callbacks, hook_bindings = load_event_bindings(
-            self.events_config, plugins=plugins
-        )
-        self.signal_source = (
-            signal_source
-            if signal_source is not None
-            else self._select_signal_source(hook_bindings)
-        )
+        start_callbacks, end_callbacks, hook_bindings = load_event_bindings(self.events_config, plugins=plugins)
+        self.signal_source = signal_source if signal_source is not None else self._select_signal_source(hook_bindings)
 
         # Keep the legacy heartbeat contract: when startup onboards this
         # worker, keep re-registering so a router restart does not silently
@@ -155,8 +123,7 @@ class PatioApplication:
             start_callbacks=start_callbacks,
             end_callbacks=end_callbacks,
             hook_bindings=tuple(
-                (signal, self._wrap_hook_callback(signal, callback))
-                for signal, callback in hook_bindings
+                (signal, self._wrap_hook_callback(signal, callback)) for signal, callback in hook_bindings
             ),
             signal_source=self.signal_source,
             poll_interval=self.poll_interval,
@@ -187,28 +154,20 @@ class PatioApplication:
             expected_signals = {signal for signal, _ in hook_bindings}
             return FileSignalSource(expected_signals=expected_signals)
         if mode != "kubernetes":
-            raise ValueError(
-                f"unsupported LIFECYCLE_SIGNAL_SOURCE: {mode!r} "
-                "(supported: kubernetes, file)"
-            )
+            raise ValueError(f"unsupported LIFECYCLE_SIGNAL_SOURCE: {mode!r} (supported: kubernetes, file)")
         if in_cluster:
             if hook_bindings and not role_instance_name:
-                raise ValueError(
-                    "LIFECYCLE_RI_NAME is required when hook callbacks are "
-                    "configured inside Kubernetes"
-                )
+                raise ValueError("LIFECYCLE_RI_NAME is required when hook callbacks are configured inside Kubernetes")
             if not role_instance_name:
                 return MemorySignalSource()
             return KubernetesSignalLabelSource()
         if requested is not None:
             raise ValueError(
-                "LIFECYCLE_SIGNAL_SOURCE=kubernetes requires LIFECYCLE_RI_NAME "
-                "and in-cluster Kubernetes API access"
+                "LIFECYCLE_SIGNAL_SOURCE=kubernetes requires LIFECYCLE_RI_NAME and in-cluster Kubernetes API access"
             )
         if hook_bindings:
             init_logger(__name__).warning(
-                "hook callbacks are configured but no Kubernetes signal source "
-                "is available; hooks will not fire"
+                "hook callbacks are configured but no Kubernetes signal source is available; hooks will not fire"
             )
         return MemorySignalSource()
 
@@ -288,9 +247,7 @@ class PatioApplication:
 
         while not self._stop_event.is_set():
             try:
-                await asyncio.wait_for(
-                    self._stop_event.wait(), timeout=self.heartbeat_interval
-                )
+                await asyncio.wait_for(self._stop_event.wait(), timeout=self.heartbeat_interval)
                 return
             except asyncio.TimeoutError:
                 pass
@@ -305,9 +262,7 @@ class PatioApplication:
                     for attempt in range(1, self.retry_times + 1):
                         try:
                             if not await self.router_adapter.add():
-                                raise RuntimeError(
-                                    "router re-registration returned failure"
-                                )
+                                raise RuntimeError("router re-registration returned failure")
                             break
                         except asyncio.CancelledError:
                             raise
@@ -364,9 +319,7 @@ def parse_worker_instance_info(worker_instance_info: str) -> tuple[dict[str, Any
 
     topo_type = worker_dict.get("topo_type") or os.getenv("TOPO_TYPE")
     if not topo_type:
-        raise ValueError(
-            "topo_type must be set in instance info or the TOPO_TYPE environment variable"
-        )
+        raise ValueError("topo_type must be set in instance info or the TOPO_TYPE environment variable")
 
     worker_info = worker_dict.get("data")
     if not isinstance(worker_info, dict):

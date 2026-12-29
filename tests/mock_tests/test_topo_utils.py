@@ -3,17 +3,16 @@
 Tests for the topology utilities.
 """
 
-import os
+from unittest.mock import MagicMock, mock_open, patch
+
 import pytest
-import socket
-from unittest.mock import patch, mock_open, MagicMock
 
 from patio.topo.utils import (
-    get_worker_endpoint,
-    _get_worker_ip_address,
     _get_worker_hostname,
-    write_config_file,
+    _get_worker_ip_address,
+    get_worker_endpoint,
     retry,
+    write_config_file,
 )
 
 
@@ -77,9 +76,7 @@ def test_write_config_file_yaml(mock_makedirs, mock_yaml_dump):
 
         mock_makedirs.assert_called_once_with("/test/path")
         mock_file.assert_called_once_with("/test/path/config.yaml", "w")
-        mock_yaml_dump.assert_called_once_with(
-            {"key": "value"}, mock_file.return_value, default_flow_style=False
-        )
+        mock_yaml_dump.assert_called_once_with({"key": "value"}, mock_file.return_value, default_flow_style=False)
 
 
 @patch("patio.topo.utils.json.dump")
@@ -91,9 +88,7 @@ def test_write_config_file_json(mock_makedirs, mock_json_dump):
 
         mock_makedirs.assert_called_once_with("/test/path")
         mock_file.assert_called_once_with("/test/path/config.json", "w")
-        mock_json_dump.assert_called_once_with(
-            {"key": "value"}, mock_file.return_value, ensure_ascii=False, indent=4
-        )
+        mock_json_dump.assert_called_once_with({"key": "value"}, mock_file.return_value, ensure_ascii=False, indent=4)
 
 
 def test_write_config_file_invalid_type():

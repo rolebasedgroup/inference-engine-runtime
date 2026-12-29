@@ -3,7 +3,6 @@
 Tests for the server router endpoints.
 """
 
-import pytest
 from fastapi.testclient import TestClient
 
 from patio.app import app

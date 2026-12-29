@@ -26,9 +26,7 @@ class VLLMRouterAdapter(RouterAdapter):
         router_role = envs.ROUTER_ROLE_NAME
         router_port = envs.ROUTER_PORT
         if not group_name or not router_role or not router_port:
-            raise RuntimeError(
-                "RBG_GROUP_NAME, ROUTER_ROLE_NAME, and ROUTER_PORT are required"
-            )
+            raise RuntimeError("RBG_GROUP_NAME, ROUTER_ROLE_NAME, and ROUTER_PORT are required")
         return f"{group_name}-{router_role}-0.s-{group_name}-{router_role}:{router_port}"
 
     @property
@@ -45,9 +43,7 @@ class VLLMRouterAdapter(RouterAdapter):
         role_name = envs.ROLE_NAME
         role_index = envs.ROLE_INDEX
         if not group_name or not role_name or not role_index:
-            raise RuntimeError(
-                "instance, POD_IP, or RBG_GROUP_NAME, RBG_ROLE_NAME, and RBG_ROLE_INDEX are required"
-            )
+            raise RuntimeError("instance, POD_IP, or RBG_GROUP_NAME, RBG_ROLE_NAME, and RBG_ROLE_INDEX are required")
         return f"{group_name}-{role_name}-{role_index}.s-{group_name}-{role_name}:{port}"
 
     @property
@@ -69,7 +65,7 @@ class VLLMRouterAdapter(RouterAdapter):
         }
 
     @staticmethod
-    def _request_succeeded(response: requests.Response) -> bool:
+    def _request_succeeded(response: httpx.Response) -> bool:
         if not 200 <= response.status_code < 300:
             return False
         try:
@@ -80,9 +76,7 @@ class VLLMRouterAdapter(RouterAdapter):
         return not isinstance(body, dict) or "error" not in body
 
     async def add(self) -> bool:
-        async with httpx.AsyncClient(
-            timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_REGISTER_TIMEOUT)
-        ) as client:
+        async with httpx.AsyncClient(timeout=(envs.TOPO_CONNECT_TIMEOUT, envs.TOPO_REGISTER_TIMEOUT)) as client:
             response = await client.post(
                 f"http://{self.proxy_endpoint}/instances/add",
                 json=self._payload(),

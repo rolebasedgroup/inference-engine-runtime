@@ -32,6 +32,7 @@ def _motor_number(name: str, default, cast):
         _logger.warning("ignoring invalid %s=%r; using %r", name, raw, default)
         return default
 
+
 # Inference Engine Config
 INFERENCE_ENGINE = os.getenv("INFERENCE_ENGINE", "sglang")
 INFERENCE_ENGINE_VERSION = os.getenv("INFERENCE_ENGINE_VERSION", "v0.5.3")
@@ -79,9 +80,7 @@ MOTOR_NODE_RANK = os.getenv("MOTOR_NODE_RANK")
 MOTOR_ENABLE_MULTI_ENDPOINTS = os.getenv("MOTOR_ENABLE_MULTI_ENDPOINTS")
 MOTOR_ENDPOINT_IDS = os.getenv("MOTOR_ENDPOINT_IDS")
 MOTOR_INSTANCE_ID = os.getenv("MOTOR_INSTANCE_ID")
-MOTOR_STATE_FILE = os.getenv(
-    "MOTOR_STATE_FILE", "/tmp/patio/motor-controller-state.json"
-)
+MOTOR_STATE_FILE = os.getenv("MOTOR_STATE_FILE", "/tmp/patio/motor-controller-state.json")
 # Endpoint-group opt-in. One endpoint is adopted by default (TP/PP/EP and
 # internal-LB DP expose a single API server); these select an explicit DP group
 # or derive its ports from parallel_config + device_num.
@@ -137,29 +136,19 @@ def get_event_callback_retry_times() -> int:
 
 
 def get_event_callback_retry_interval() -> float:
-    return float(
-        os.getenv("EVENT_CALLBACK_RETRY_INTERVAL", EVENT_CALLBACK_RETRY_INTERVAL)
-    )
+    return float(os.getenv("EVENT_CALLBACK_RETRY_INTERVAL", EVENT_CALLBACK_RETRY_INTERVAL))
 
 
 def get_event_end_callback_retry_times() -> int:
-    return int(
-        os.getenv("EVENT_END_CALLBACK_RETRY_TIMES", EVENT_END_CALLBACK_RETRY_TIMES)
-    )
+    return int(os.getenv("EVENT_END_CALLBACK_RETRY_TIMES", EVENT_END_CALLBACK_RETRY_TIMES))
 
 
 def get_event_end_callback_retry_interval() -> float:
-    return float(
-        os.getenv(
-            "EVENT_END_CALLBACK_RETRY_INTERVAL", EVENT_END_CALLBACK_RETRY_INTERVAL
-        )
-    )
+    return float(os.getenv("EVENT_END_CALLBACK_RETRY_INTERVAL", EVENT_END_CALLBACK_RETRY_INTERVAL))
 
 
 def get_event_end_callback_timeout() -> float:
-    return float(
-        os.getenv("EVENT_END_CALLBACK_TIMEOUT", EVENT_END_CALLBACK_TIMEOUT)
-    )
+    return float(os.getenv("EVENT_END_CALLBACK_TIMEOUT", EVENT_END_CALLBACK_TIMEOUT))
 
 
 def get_event_signal_interval() -> float:
@@ -172,6 +161,7 @@ def is_lifecycle_api_insecure() -> bool:
         "true",
         "yes",
     }
+
 
 # RBG Env
 GROUP_NAME = os.getenv("RBG_GROUP_NAME")

@@ -147,8 +147,7 @@ def get_controller_endpoint(worker_info: dict) -> str:
     group_name = envs.GROUP_NAME
     if group_name is None:
         raise RuntimeError(
-            "cannot derive the Motor Controller endpoint: set MOTOR_CONTROLLER_ENDPOINT "
-            "or RBG_GROUP_NAME"
+            "cannot derive the Motor Controller endpoint: set MOTOR_CONTROLLER_ENDPOINT or RBG_GROUP_NAME"
         )
     role_name = envs.MOTOR_CONTROLLER_ROLE_NAME or "controller"
     port = envs.MOTOR_CONTROLLER_PORT or DEFAULT_CONTROLLER_PORT
@@ -189,15 +188,11 @@ def get_role(worker_info: dict) -> str:
     """
     raw = worker_info.get("type") or worker_info.get("worker_type")
     if raw is None:
-        raise ValueError(
-            "worker type is not set; provide 'type' or 'worker_type' in instance info"
-        )
+        raise ValueError("worker type is not set; provide 'type' or 'worker_type' in instance info")
     role = str(raw).strip().lower()
     if role not in MOTOR_ADOPT_ROLES:
         raise ValueError(
-            "invalid worker type {!r}; the adopt route accepts {}".format(
-                raw, "/".join(MOTOR_ADOPT_ROLES)
-            )
+            "invalid worker type {!r}; the adopt route accepts {}".format(raw, "/".join(MOTOR_ADOPT_ROLES))
         )
     return role
 
@@ -221,13 +216,10 @@ def get_job_name(worker_info: dict) -> str:
         job_name = str(raw).format(**values).strip("-")
     except (KeyError, IndexError, ValueError) as exc:
         raise ValueError(
-            "invalid MOTOR_JOB_NAME {!r}: only {{group}}, {{role}} and {{index}} are "
-            "supported ({})".format(raw, exc)
+            "invalid MOTOR_JOB_NAME {!r}: only {{group}}, {{role}} and {{index}} are supported ({})".format(raw, exc)
         )
     if not job_name:
-        raise ValueError(
-            "job_name is empty; set MOTOR_JOB_NAME or RBG_GROUP_NAME/RBG_ROLE_NAME"
-        )
+        raise ValueError("job_name is empty; set MOTOR_JOB_NAME or RBG_GROUP_NAME/RBG_ROLE_NAME")
     return job_name
 
 
@@ -239,10 +231,7 @@ def get_pod_ip(worker_info: dict) -> str:
     """
     pod_ip = worker_info.get("pod_ip") or os.getenv("POD_IP")
     if not pod_ip:
-        raise RuntimeError(
-            "cannot determine pod_ip: set POD_IP (downward API) or 'pod_ip' in "
-            "instance info"
-        )
+        raise RuntimeError("cannot determine pod_ip: set POD_IP (downward API) or 'pod_ip' in instance info")
     return str(pod_ip).strip()
 
 
@@ -268,9 +257,7 @@ def get_agent_capabilities() -> list[str]:
     if raw is None:
         return list(MOTOR_SUPPORTED_AGENT_CAPABILITIES)
     capabilities = [item.strip() for item in str(raw).split(",") if item.strip()]
-    unsupported = [
-        item for item in capabilities if item not in MOTOR_SUPPORTED_AGENT_CAPABILITIES
-    ]
+    unsupported = [item for item in capabilities if item not in MOTOR_SUPPORTED_AGENT_CAPABILITIES]
     if unsupported:
         raise ValueError(
             "unsupported MOTOR_AGENT_CAPABILITIES {}; Patio only implements {}".format(
@@ -301,8 +288,9 @@ def get_engine_type() -> str:
     engine_type = (envs.MOTOR_ENGINE_TYPE or MOTOR_ADOPT_ENGINE_TYPE).strip().lower()
     if engine_type != MOTOR_ADOPT_ENGINE_TYPE:
         raise ValueError(
-            "invalid MOTOR_ENGINE_TYPE {!r}; the adopt route supports engine_type={!r} "
-            "for external agents".format(engine_type, MOTOR_ADOPT_ENGINE_TYPE)
+            "invalid MOTOR_ENGINE_TYPE {!r}; the adopt route supports engine_type={!r} for external agents".format(
+                engine_type, MOTOR_ADOPT_ENGINE_TYPE
+            )
         )
     return engine_type
 
@@ -326,11 +314,7 @@ def get_parallel_config(worker_info: dict, endpoint_count: int) -> dict:
     if unknown:
         # A typo such as dp_sise would otherwise be dropped silently and the
         # Controller would derive a different topology than the deployment.
-        raise ValueError(
-            "unsupported parallel_config keys {}; expected keys from {}".format(
-                unknown, sorted(known)
-            )
-        )
+        raise ValueError("unsupported parallel_config keys {}; expected keys from {}".format(unknown, sorted(known)))
 
     dp_size = config.get("dp_size", endpoint_count)
     dp_size = _as_int("parallel_config.dp_size", dp_size)
@@ -350,17 +334,11 @@ def get_parallel_config(worker_info: dict, endpoint_count: int) -> dict:
             raise ValueError("parallel_config.dp_master_port must be within 1..65535")
         result["dp_master_port"] = port
 
-    local_world_size = (
-        result.get("pcp_size", 1) * result.get("tp_size", 1) * result.get("pp_size", 1)
-    )
+    local_world_size = result.get("pcp_size", 1) * result.get("tp_size", 1) * result.get("pp_size", 1)
     device_num = get_device_num(worker_info)
     if device_num:
         if device_num % endpoint_count != 0:
-            raise ValueError(
-                "device_num {} is not divisible by {} endpoints".format(
-                    device_num, endpoint_count
-                )
-            )
+            raise ValueError("device_num {} is not divisible by {} endpoints".format(device_num, endpoint_count))
         derived = device_num // endpoint_count
         if derived != local_world_size:
             raise ValueError(
@@ -369,9 +347,7 @@ def get_parallel_config(worker_info: dict, endpoint_count: int) -> dict:
                 "accordingly or omit device_num. Note device_num must stay stable "
                 "across re-adopts: changing it changes parallel_config "
                 "(world_size/local_world_size), which the Controller rejects "
-                "with 409 topology_mismatch".format(
-                    device_num, endpoint_count, derived, local_world_size
-                )
+                "with 409 topology_mismatch".format(device_num, endpoint_count, derived, local_world_size)
             )
         result["world_size"] = dp_size * local_world_size
         result["local_world_size"] = local_world_size
@@ -390,9 +366,7 @@ def _raw_parallel_config(worker_info: dict) -> Optional[dict]:
         try:
             raw = json.loads(envs.MOTOR_PARALLEL_CONFIG)
         except json.JSONDecodeError as exc:
-            raise ValueError(
-                "MOTOR_PARALLEL_CONFIG is not valid JSON: {}".format(exc)
-            )
+            raise ValueError("MOTOR_PARALLEL_CONFIG is not valid JSON: {}".format(exc))
     if raw is not None and not isinstance(raw, dict):
         raise ValueError("parallel_config must be an object, got {!r}".format(raw))
     return raw
@@ -433,9 +407,7 @@ def get_pcp_topology(worker_info: dict) -> tuple[int, int]:
     if node_rank < 0:
         raise ValueError("node_rank must be >= 0, got {}".format(node_rank))
     if nnodes > 1 and node_rank >= nnodes:
-        raise ValueError(
-            "node_rank {} must be less than nnodes {}".format(node_rank, nnodes)
-        )
+        raise ValueError("node_rank {} must be less than nnodes {}".format(node_rank, nnodes))
     return nnodes, node_rank
 
 
@@ -531,11 +503,7 @@ def normalize_endpoint(item) -> str:
         host = item.get("ip") or item.get("host")
         port = item.get("port") or item.get("business_port") or DEFAULT_ENGINE_PORT
         if not host:
-            raise ValueError(
-                "endpoint entry {!r} carries neither 'address' nor 'ip'/'host'".format(
-                    item
-                )
-            )
+            raise ValueError("endpoint entry {!r} carries neither 'address' nor 'ip'/'host'".format(item))
         return format_address(str(host), str(port))
     address = str(item).strip()
     if not address:
@@ -556,18 +524,10 @@ def sort_endpoints(addresses) -> list[str]:
         host, port = split_address(normalize_endpoint(address))
         port_num = _as_int("endpoint port", port)
         if not 1 <= port_num <= 65535:
-            raise ValueError(
-                "endpoint port {} out of range 1..65535 in {!r}".format(
-                    port_num, address
-                )
-            )
+            raise ValueError("endpoint port {} out of range 1..65535 in {!r}".format(port_num, address))
         key = (host, port_num)
         if key in seen:
-            raise ValueError(
-                "duplicate endpoint address {}:{} in the instance endpoint group".format(
-                    host, port_num
-                )
-            )
+            raise ValueError("duplicate endpoint address {}:{} in the instance endpoint group".format(host, port_num))
         seen.add(key)
         ordered.append((key, format_address(host, str(port_num))))
     ordered.sort(key=lambda item: item[0])
@@ -580,7 +540,7 @@ def get_worker_address(worker_info: dict, pod_ip: Optional[str] = None) -> str:
         address = str(worker_info["instance"]).strip()
         for scheme in ("http://", "https://"):
             if address.startswith(scheme):
-                return address[len(scheme):].rstrip("/")
+                return address[len(scheme) :].rstrip("/")
         return address
 
     port = str(worker_info.get("port", DEFAULT_ENGINE_PORT))
@@ -592,13 +552,9 @@ def get_worker_address(worker_info: dict, pod_ip: Optional[str] = None) -> str:
     role_name = envs.ROLE_NAME
     role_index = envs.ROLE_INDEX
     if group_name and role_name and role_index:
-        return "{}-{}-{}.s-{}-{}:{}".format(
-            group_name, role_name, role_index, group_name, role_name, port
-        )
+        return "{}-{}-{}.s-{}-{}:{}".format(group_name, role_name, role_index, group_name, role_name, port)
 
-    raise RuntimeError(
-        "cannot determine worker address: set 'instance' field, POD_IP, or RBG env vars"
-    )
+    raise RuntimeError("cannot determine worker address: set 'instance' field, POD_IP, or RBG env vars")
 
 
 def derive_endpoint_ports(
@@ -618,14 +574,10 @@ def derive_endpoint_ports(
     if dp_size < 1:
         raise ValueError("dp_size must be >= 1, got {}".format(dp_size))
     if local_world_size < 1:
-        raise ValueError(
-            "local_world_size must be >= 1, got {}".format(local_world_size)
-        )
+        raise ValueError("local_world_size must be >= 1, got {}".format(local_world_size))
     if device_num < local_world_size:
         raise ValueError(
-            "device_num {} is smaller than one DP rank's local_world_size {}".format(
-                device_num, local_world_size
-            )
+            "device_num {} is smaller than one DP rank's local_world_size {}".format(device_num, local_world_size)
         )
     endpoint_num = min(dp_size, device_num // local_world_size)
     return [str(base_port + index * port_step) for index in range(endpoint_num)]
@@ -651,16 +603,10 @@ def get_worker_endpoints(worker_info: dict, pod_ip: Optional[str] = None) -> lis
     """
     explicit = worker_info.get("endpoints")
     if explicit is None and envs.MOTOR_INSTANCE_ENDPOINTS:
-        explicit = [
-            entry.strip()
-            for entry in envs.MOTOR_INSTANCE_ENDPOINTS.split(",")
-            if entry.strip()
-        ]
+        explicit = [entry.strip() for entry in envs.MOTOR_INSTANCE_ENDPOINTS.split(",") if entry.strip()]
     if explicit is not None:
         if not isinstance(explicit, (list, tuple)) or not explicit:
-            raise ValueError(
-                "worker_info['endpoints'] must be a non-empty list of host:port entries"
-            )
+            raise ValueError("worker_info['endpoints'] must be a non-empty list of host:port entries")
         return sort_endpoints(list(explicit))
 
     host, _ = split_address(get_worker_address(worker_info, pod_ip))
@@ -668,33 +614,19 @@ def get_worker_endpoints(worker_info: dict, pod_ip: Optional[str] = None) -> lis
     base_port = worker_info.get("base_port")
     if base_port is None:
         base_port = envs.MOTOR_BASE_PORT
-    base_port = (
-        DEFAULT_BASE_PORT
-        if base_port in (None, "")
-        else _as_int("base_port", base_port)
-    )
+    base_port = DEFAULT_BASE_PORT if base_port in (None, "") else _as_int("base_port", base_port)
     port_step = worker_info.get("port_step")
     if port_step is None:
         port_step = envs.MOTOR_PORT_STEP
-    port_step = (
-        DEFAULT_PORT_STEP
-        if port_step in (None, "")
-        else _as_int("port_step", port_step)
-    )
+    port_step = DEFAULT_PORT_STEP if port_step in (None, "") else _as_int("port_step", port_step)
     if port_step < 1:
         raise ValueError("port_step must be >= 1, got {}".format(port_step))
 
     ports = worker_info.get("ports")
     if ports is not None:
         if not isinstance(ports, (list, tuple)) or not ports:
-            raise ValueError(
-                "worker_info['ports'] must be a non-empty list of ports, got {!r}".format(
-                    ports
-                )
-            )
-        return sort_endpoints(
-            [format_address(host, str(_as_int("port", port))) for port in ports]
-        )
+            raise ValueError("worker_info['ports'] must be a non-empty list of ports, got {!r}".format(ports))
+        return sort_endpoints([format_address(host, str(_as_int("port", port))) for port in ports])
 
     endpoint_num = worker_info.get("endpoint_num")
     if endpoint_num is None:
@@ -704,10 +636,7 @@ def get_worker_endpoints(worker_info: dict, pod_ip: Optional[str] = None) -> lis
         if endpoint_num < 1:
             raise ValueError("endpoint_num must be >= 1, got {}".format(endpoint_num))
         return sort_endpoints(
-            [
-                format_address(host, str(base_port + index * port_step))
-                for index in range(endpoint_num)
-            ]
+            [format_address(host, str(base_port + index * port_step)) for index in range(endpoint_num)]
         )
 
     if _derive_endpoints_enabled(worker_info):
@@ -795,10 +724,7 @@ def _validate_numeric_motor_env() -> None:
         try:
             cast(raw)
         except (TypeError, ValueError):
-            raise ValueError(
-                "{} must be a number, got {!r}".format(name, raw)
-            ) from None
-
+            raise ValueError("{} must be a number, got {!r}".format(name, raw)) from None
 
 
 class MotorControllerTopoClient(GroupTopoClient):
@@ -839,34 +765,24 @@ class MotorControllerTopoClient(GroupTopoClient):
         ids = explicit_ids
         if ids is not None and len(ids) != len(self.endpoints):
             raise ValueError(
-                "endpoint_ids has {} entries but {} endpoints were resolved".format(
-                    len(ids), len(self.endpoints)
-                )
+                "endpoint_ids has {} entries but {} endpoints were resolved".format(len(ids), len(self.endpoints))
             )
         if not self.enable_multi_endpoints:
             if len(self.endpoints) != 1:
                 raise ValueError(
-                    "enable_multi_endpoints=false requires exactly one endpoint, got {}".format(
-                        len(self.endpoints)
-                    )
+                    "enable_multi_endpoints=false requires exactly one endpoint, got {}".format(len(self.endpoints))
                 )
             if ids is None:
                 ids = [0]
             if ids != [0]:
-                raise ValueError(
-                    "enable_multi_endpoints=false requires endpoint id 0, got {}".format(ids)
-                )
+                raise ValueError("enable_multi_endpoints=false requires endpoint id 0, got {}".format(ids))
             if self.device_num <= 0:
-                raise ValueError(
-                    "device_num is required when enable_multi_endpoints=false"
-                )
+                raise ValueError("device_num is required when enable_multi_endpoints=false")
         self.endpoint_ids: Optional[list[int]] = ids
         # Ids the operator pinned explicitly. _clear_identity() re-applies
         # them after dropping a stale Controller-assigned identity:
         # silently dropping a pin would change the advertised topology.
-        self._pinned_endpoint_ids: Optional[list[int]] = (
-            list(explicit_ids) if explicit_ids is not None else None
-        )
+        self._pinned_endpoint_ids: Optional[list[int]] = list(explicit_ids) if explicit_ids is not None else None
 
         self.instance_id = get_instance_id(worker_info)
         self._model_name = envs.MOTOR_MODEL_NAME
@@ -904,8 +820,7 @@ class MotorControllerTopoClient(GroupTopoClient):
         set_status_probe(self._status_probe)
 
         logger.info(
-            "MotorControllerTopoClient: role=%s job=%s pod=%s endpoints=%s "
-            "controller=%s instance_id=%s",
+            "MotorControllerTopoClient: role=%s job=%s pod=%s endpoints=%s controller=%s instance_id=%s",
             self.role,
             self.job_name,
             self.pod_ip,
@@ -920,22 +835,16 @@ class MotorControllerTopoClient(GroupTopoClient):
 
     def wait_engine_ready(self, worker_info: dict) -> bool:
         """Poll every registered endpoint's ``/health`` until all return 200."""
+
         def _check():
             if EXIT_EVENT.is_set():
                 raise RuntimeError("shutdown in progress")
             states = self._probe_endpoints(envs.TOPO_HEALTH_CHECK_TIMEOUT)
-            unhealthy = {
-                address: state
-                for address, state in states.items()
-                if state != STATUS_NORMAL
-            }
+            unhealthy = {address: state for address, state in states.items() if state != STATUS_NORMAL}
             if unhealthy:
                 raise RuntimeError(
                     "health check failed for {}".format(
-                        ", ".join(
-                            "{}: {}".format(address, state)
-                            for address, state in sorted(unhealthy.items())
-                        )
+                        ", ".join("{}: {}".format(address, state) for address, state in sorted(unhealthy.items()))
                     )
                 )
             logger.info("Health check OK, inference engine is now ready.")
@@ -947,8 +856,7 @@ class MotorControllerTopoClient(GroupTopoClient):
             logger.error("failed to wait for engine ready: %s", exc)
             return False
 
-    def register(self, url: str, worker_info: dict,
-                 file_path: Optional[str] = None) -> bool:
+    def register(self, url: str, worker_info: dict, file_path: Optional[str] = None) -> bool:
         """Adopt this Pod, or heartbeat when already adopted.
 
         Idempotent by design: the app heartbeat thread calls this periodically,
@@ -974,9 +882,7 @@ class MotorControllerTopoClient(GroupTopoClient):
 
         result = self._heartbeat_once()
         if result in ("re_register", "mismatch"):
-            logger.warning(
-                "Controller no longer accepts the heartbeat (%s); adopting again", result
-            )
+            logger.warning("Controller no longer accepts the heartbeat (%s); adopting again", result)
             self._adopted = False
             return self._adopt_once()
         return result == "ok"
@@ -994,8 +900,7 @@ class MotorControllerTopoClient(GroupTopoClient):
         clear_status_probe(self._status_probe)
         self._adopted = False
         logger.info(
-            "stopped heartbeats for instance %s; the Controller will mark it "
-            "INACTIVE after its heartbeat timeout",
+            "stopped heartbeats for instance %s; the Controller will mark it INACTIVE after its heartbeat timeout",
             self.instance_id,
         )
         return True
@@ -1019,9 +924,7 @@ class MotorControllerTopoClient(GroupTopoClient):
         if cached is not None and now - cached[0] < ttl:
             return cached[1] if relaxed else cached[2]
 
-        states = self._probe_endpoints(
-            envs.MOTOR_STATUS_PROBE_TIMEOUT
-        )
+        states = self._probe_endpoints(envs.MOTOR_STATUS_PROBE_TIMEOUT)
         strict = all(state == STATUS_NORMAL for state in states.values())
         # Relaxed: no endpoint is abnormal. A still-starting endpoint (initial)
         # counts as recovering, matching the Controller's own probe contract.
@@ -1041,10 +944,7 @@ class MotorControllerTopoClient(GroupTopoClient):
         if any(state != STATUS_NORMAL for state in states.values()):
             logger.warning(
                 "engine is not ready at %s, skipping adoption",
-                ", ".join(
-                    "{}: {}".format(address, state)
-                    for address, state in sorted(states.items())
-                ),
+                ", ".join("{}: {}".format(address, state) for address, state in sorted(states.items())),
             )
             return False
 
@@ -1069,9 +969,7 @@ class MotorControllerTopoClient(GroupTopoClient):
                     "adopt conflicted (409) with no persisted identity to "
                     "drop; the Controller holds a different topology or "
                     "registration for job_name={} pod_ip={} agent_port={}; "
-                    "stopping instead of retrying".format(
-                        self.job_name, self.pod_ip, self.agent_port
-                    )
+                    "stopping instead of retrying".format(self.job_name, self.pod_ip, self.agent_port)
                 )
                 return False
             # The persisted identity is stale: the Controller was reinstalled
@@ -1080,8 +978,7 @@ class MotorControllerTopoClient(GroupTopoClient):
             # operator-pinned endpoint ids are re-applied by
             # _clear_identity); a real topology conflict fails again.
             logger.warning(
-                "adopt conflicted with the persisted identity (instance_id=%s, "
-                "endpoint_ids=%s); retrying without it",
+                "adopt conflicted with the persisted identity (instance_id=%s, endpoint_ids=%s); retrying without it",
                 self.instance_id,
                 self.endpoint_ids,
             )
@@ -1090,9 +987,7 @@ class MotorControllerTopoClient(GroupTopoClient):
             if result == "conflict":
                 self._fail_fatally(
                     "adopt still conflicts after dropping the persisted identity; "
-                    "the Controller holds a different topology for job_name={}".format(
-                        self.job_name
-                    )
+                    "the Controller holds a different topology for job_name={}".format(self.job_name)
                 )
                 return False
         if result == "fatal":
@@ -1165,9 +1060,7 @@ class MotorControllerTopoClient(GroupTopoClient):
                     )
             except requests.RequestException as exc:
                 last_error = str(exc)
-                logger.warning(
-                    "adopt attempt %d/%d failed: %s", attempt + 1, retry_times, exc
-                )
+                logger.warning("adopt attempt %d/%d failed: %s", attempt + 1, retry_times, exc)
                 if attempt + 1 < retry_times:
                     time.sleep(self._adopt_retry_delay(interval, attempt))
                 continue
@@ -1176,9 +1069,7 @@ class MotorControllerTopoClient(GroupTopoClient):
                 try:
                     payload = resp.json()
                 except ValueError:
-                    self._fail_fatally(
-                        "adopt returned non-JSON body: {}".format(resp.text[:200])
-                    )
+                    self._fail_fatally("adopt returned non-JSON body: {}".format(resp.text[:200]))
                     return "fatal", None
                 return "ok", payload
 
@@ -1186,11 +1077,7 @@ class MotorControllerTopoClient(GroupTopoClient):
                 # Invalid configuration, missing credentials, or a Controller
                 # without adopt_instance (404/405): a retry cannot succeed
                 # and only delays the operator's fix.
-                self._fail_fatally(
-                    "adopt rejected: status={} body={}".format(
-                        resp.status_code, resp.text[:500]
-                    )
-                )
+                self._fail_fatally("adopt rejected: status={} body={}".format(resp.status_code, resp.text[:500]))
                 return "fatal", None
 
             if resp.status_code == 409:
@@ -1200,12 +1087,8 @@ class MotorControllerTopoClient(GroupTopoClient):
                 logger.warning("adopt conflicted: %s", resp.text[:500])
                 return "conflict", None
 
-            last_error = "status={} body={}".format(
-                resp.status_code, resp.text[:200]
-            )
-            logger.warning(
-                "adopt attempt %d/%d failed: %s", attempt + 1, retry_times, last_error
-            )
+            last_error = "status={} body={}".format(resp.status_code, resp.text[:200])
+            logger.warning("adopt attempt %d/%d failed: %s", attempt + 1, retry_times, last_error)
             if attempt + 1 < retry_times:
                 time.sleep(self._adopt_retry_delay(interval, attempt))
 
@@ -1221,7 +1104,7 @@ class MotorControllerTopoClient(GroupTopoClient):
         new master at a fixed interval; the cap keeps recovery bounded.
         """
         return min(
-            interval * (2 ** attempt),
+            interval * (2**attempt),
             max(interval, envs.MOTOR_ADOPT_BACKOFF_MAX),
         )
 
@@ -1246,9 +1129,7 @@ class MotorControllerTopoClient(GroupTopoClient):
     def _apply_adopt_response(self, payload: dict) -> None:
         instance_id = payload.get("instance_id")
         if not isinstance(instance_id, int) or instance_id < 1:
-            self._fail_fatally(
-                "adopt response carries no usable instance_id: {!r}".format(payload)
-            )
+            self._fail_fatally("adopt response carries no usable instance_id: {!r}".format(payload))
             return
 
         returned = payload.get("endpoints") or []
@@ -1256,20 +1137,15 @@ class MotorControllerTopoClient(GroupTopoClient):
         for item in returned:
             if not isinstance(item, dict):
                 continue
-            address = format_address(
-                str(item.get("ip", self.pod_ip)), str(item.get("business_port", ""))
-            )
+            address = format_address(str(item.get("ip", self.pod_ip)), str(item.get("business_port", "")))
             if isinstance(item.get("id"), int):
                 ids_by_address[address] = item["id"]
 
         self.instance_id = instance_id
-        if len(ids_by_address) == len(self.endpoints) and all(
-            address in ids_by_address for address in self.endpoints
-        ):
+        if len(ids_by_address) == len(self.endpoints) and all(address in ids_by_address for address in self.endpoints):
             self.endpoint_ids = [ids_by_address[address] for address in self.endpoints]
-        elif (
-            len(returned) == len(self.endpoints)
-            and all(isinstance(item, dict) and isinstance(item.get("id"), int) for item in returned)
+        elif len(returned) == len(self.endpoints) and all(
+            isinstance(item, dict) and isinstance(item.get("id"), int) for item in returned
         ):
             # The address did not round-trip (for example a proxy rewrote the
             # business IP). The response follows request order, so fall back to
@@ -1283,8 +1159,9 @@ class MotorControllerTopoClient(GroupTopoClient):
             )
         else:
             self._fail_fatally(
-                "adopt response endpoints do not match the request: request={} "
-                "response={!r}".format(self.endpoints, returned)
+                "adopt response endpoints do not match the request: request={} response={!r}".format(
+                    self.endpoints, returned
+                )
             )
             return
 
@@ -1314,9 +1191,7 @@ class MotorControllerTopoClient(GroupTopoClient):
         if not self._adopted or self.instance_id is None or self.endpoint_ids is None:
             return "re_register"
 
-        states = self._probe_endpoints(
-            envs.MOTOR_HEALTH_PROBE_TIMEOUT
-        )
+        states = self._probe_endpoints(envs.MOTOR_HEALTH_PROBE_TIMEOUT)
         status = {}
         for address, endpoint_id in zip(self.endpoints, self.endpoint_ids):
             state = states.get(address, STATUS_ABNORMAL)
@@ -1353,9 +1228,7 @@ class MotorControllerTopoClient(GroupTopoClient):
             # Endpoint id set no longer matches what the Controller holds.
             # Re-adopting is the documented way to reconcile it.
             return "mismatch"
-        logger.warning(
-            "heartbeat rejected: status=%s body=%s", resp.status_code, resp.text[:200]
-        )
+        logger.warning("heartbeat rejected: status=%s body=%s", resp.status_code, resp.text[:200])
         return "error"
 
     def _heartbeat_status(self, address: str, state: str) -> str:
@@ -1390,9 +1263,7 @@ class MotorControllerTopoClient(GroupTopoClient):
     def _ensure_worker(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
-        self._thread = threading.Thread(
-            target=self._heartbeat_loop, daemon=True, name="patio-motor-controller"
-        )
+        self._thread = threading.Thread(target=self._heartbeat_loop, daemon=True, name="patio-motor-controller")
         self._thread.start()
         logger.info(
             "Motor Controller worker started (heartbeat=%ss, assemble retry=%ss)",
@@ -1441,9 +1312,7 @@ class MotorControllerTopoClient(GroupTopoClient):
             return {}
         workers = min(8, len(self.endpoints))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(
-                pool.map(lambda address: self._probe_one(address, read_timeout), self.endpoints)
-            )
+            results = list(pool.map(lambda address: self._probe_one(address, read_timeout), self.endpoints))
         return dict(zip(self.endpoints, results))
 
     @staticmethod
@@ -1487,9 +1356,7 @@ class MotorControllerTopoClient(GroupTopoClient):
                 self._model_name = ids[0]
                 logger.info("resolved model name from /v1/models: %s", self._model_name)
                 return self._model_name
-            logger.warning(
-                "engine %s returned %d model ids, expected exactly 1", address, len(ids)
-            )
+            logger.warning("engine %s returned %d model ids, expected exactly 1", address, len(ids))
         return None
 
     # ------------------------------------------------------------------
@@ -1530,8 +1397,7 @@ class MotorControllerTopoClient(GroupTopoClient):
             # A different instance: its identity would collide with the live
             # record for this job_name, so ignore it entirely.
             logger.warning(
-                "ignoring persisted Motor identity for job_name=%s pod_ip=%s "
-                "(this Pod: job_name=%s pod_ip=%s)",
+                "ignoring persisted Motor identity for job_name=%s pod_ip=%s (this Pod: job_name=%s pod_ip=%s)",
                 state.get("job_name"),
                 state.get("pod_ip"),
                 self.job_name,
@@ -1541,10 +1407,7 @@ class MotorControllerTopoClient(GroupTopoClient):
 
         same_pod = state.get("pod_ip") == self.pod_ip
         persisted_device_num = state.get("device_num")
-        if (
-            persisted_device_num is not None
-            and persisted_device_num != self.device_num
-        ):
+        if persisted_device_num is not None and persisted_device_num != self.device_num:
             logger.warning(
                 "Motor identity state recorded device_num=%s but this Pod has "
                 "device_num=%s; re-adopting will be rejected with 409 "
@@ -1553,10 +1416,7 @@ class MotorControllerTopoClient(GroupTopoClient):
                 self.device_num,
             )
         persisted_parallel = state.get("parallel_config")
-        if (
-            isinstance(persisted_parallel, dict)
-            and persisted_parallel != self.parallel_config
-        ):
+        if isinstance(persisted_parallel, dict) and persisted_parallel != self.parallel_config:
             logger.warning(
                 "Motor identity state recorded parallel_config=%s but this Pod "
                 "resolves parallel_config=%s; re-adopting will be rejected "
@@ -1570,12 +1430,7 @@ class MotorControllerTopoClient(GroupTopoClient):
         endpoint_ids = state.get("endpoint_ids")
         # The instance id belongs to the exact Pod identity (job_name + pod_ip):
         # a replacement Pod must let the Controller allocate/validate it.
-        if (
-            same_pod
-            and isinstance(instance_id, int)
-            and instance_id > 0
-            and self.instance_id is None
-        ):
+        if same_pod and isinstance(instance_id, int) and instance_id > 0 and self.instance_id is None:
             self.instance_id = instance_id
 
         # Endpoint ids, unlike the instance id, are reusable across Pod
@@ -1650,6 +1505,4 @@ class MotorControllerTopoClient(GroupTopoClient):
         # alias) and the status probe (false): fail-fast must be visible to
         # the orchestrator, not only to whoever reads the logs.
         set_fatal_error(message)
-        logger.error(
-            "Motor Controller adoption is permanently rejected: %s", message
-        )
+        logger.error("Motor Controller adoption is permanently rejected: %s", message)
