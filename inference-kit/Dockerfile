@@ -33,7 +33,7 @@ FROM python:3.12-slim AS build
 ARG PIP_INDEX_URL
 
 WORKDIR /src
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE sitecustomize.py ./
 COPY inference_kit ./inference_kit
 # force-included into the wheel root as inferencekit-shim.
 COPY packaging ./packaging

@@ -46,8 +46,13 @@ packages = ["inference_kit"]
 # makes `pip install --target` skip console-script generation entirely, so
 # bin/inferencekit would never exist. The consuming side installs this over
 # bin/inferencekit after `pip install -t` — see README "交付形态".
+#
+# Wheel-root startup shim: lands on PYTHONPATH so site.py imports it in every
+# process, reaching SGLang's spawned async trace exporter. See
+# inference_kit/_startup.py.
 [tool.hatch.build.targets.wheel.force-include]
 "packaging/inferencekit-shim" = "inferencekit-shim"
+"sitecustomize.py" = "sitecustomize.py"
 
 [tool.ruff]
 target-version = "py39"

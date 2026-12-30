@@ -15,3 +15,5 @@ build/
 *~
 .idea/
 .vscode/
+# Go module cache created when GOPATH points at the repository
+/pkg/

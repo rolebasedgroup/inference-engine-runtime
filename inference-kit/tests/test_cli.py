@@ -25,14 +25,21 @@ class TestWrapperMarker(unittest.TestCase):
     def test_recognized_engine_gets_the_marker(self):
         env = self._exec(["sglang", "serve", "--model-path", "m"], {"IK_ALL": "1"})
         self.assertEqual(env.get("IK_WRAPPED"), "1")
+        self.assertEqual(env.get("IK_ENGINE"), "sglang")
 
     def test_recognized_python_m_form_gets_the_marker(self):
         env = self._exec(["python", "-m", "sglang.launch_server"], {"IK_ALL": "1"})
         self.assertEqual(env.get("IK_WRAPPED"), "1")
+        self.assertEqual(env.get("IK_ENGINE"), "sglang")
 
     def test_unrecognized_command_gets_no_marker(self):
         env = self._exec(["./run.sh"], {"IK_ALL": "1"})
         self.assertNotIn("IK_WRAPPED", env)
+        self.assertNotIn("IK_ENGINE", env)
+
+    def test_engine_stamp_overrides_a_user_preset_value(self):
+        env = self._exec(["sglang", "serve"], {"IK_ALL": "1", "IK_ENGINE": "vllm"})
+        self.assertEqual(env["IK_ENGINE"], "sglang")
 
     def test_marker_overrides_a_user_preset_value(self):
         env = self._exec(["sglang", "serve"], {"IK_ALL": "1", "IK_WRAPPED": "0"})
@@ -40,6 +47,7 @@ class TestWrapperMarker(unittest.TestCase):
 
     def test_marker_is_documented_in_usage(self):
         self.assertIn("IK_WRAPPED", cli.USAGE)
+        self.assertIn("IK_ENGINE=", cli.USAGE)
 
     def test_every_registered_feature_is_documented_in_usage(self):
         from inference_kit import (

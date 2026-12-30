@@ -9,7 +9,9 @@ A feature declares four things:
 
 ``plan`` is the exec-time half. It gets a read-only :class:`Context` and
 returns an :class:`Injection`, or raises :class:`SkipFeature` / :class:`ConfigError`.
-The in-process half, ``apply``, returns an :class:`ApplyResult` instead.
+The in-process half, ``apply``, returns an :class:`ApplyResult` instead. A
+feature declares at least one of the two; one that needs both launch flags
+and a runtime patch declares both.
 
 Two invariants shape everything here:
 
@@ -157,7 +159,9 @@ class Feature:
     """In-process half: installs a runtime patch inside the engine process.
 
     Invoked by the engine's plugin loader via ``inference_kit.runtime``,
-    not by the exec wrapper."""
+    not by the exec wrapper. A feature may declare both halves — one that
+    both injects launch flags and patches the engine — in which case each
+    path runs its own half and reports it separately."""
     cost: str = "none"
     """Metadata only, not part of any decision: ``none`` | ``startup`` | ``runtime``.
 
@@ -198,8 +202,8 @@ class Feature:
             )
         if not self.engines:
             raise ValueError(f"feature {self.name!r}: engines must not be empty")
-        if (self.plan is None) == (self.apply is None):
-            raise ValueError(f"feature {self.name!r}: declare exactly one of plan / apply")
+        if self.plan is None and self.apply is None:
+            raise ValueError(f"feature {self.name!r}: declare at least one of plan / apply")
         for var in self.params.values():
             if not var.startswith("IK_"):
                 raise ValueError(
@@ -390,6 +394,11 @@ SCENARIO = "IK_SCENARIO"
 #: traces back to an explicit wrapper invocation. Forged by hand it still
 #: works — it is a debuggability gate, not a security boundary.
 WRAPPED = "IK_WRAPPED"
+
+#: The recognized engine name, stamped next to ``IK_WRAPPED`` so a hook that
+#: runs before the engine is imported (the wheel-root ``sitecustomize``) can
+#: evaluate engine support the same way the engine plugin path does.
+ENGINE_VAR = "IK_ENGINE"
 
 
 def is_wrapped(env: Mapping[str, str]) -> bool:
@@ -619,10 +628,10 @@ def plan(
             continue
 
         if feature.plan is None:
-            # In-process feature: it runs inside the engine through the
-            # plugin entry point, so exec time has nothing to inject — but
-            # the Summary must still account for it, or its absence would
-            # be unexplained.
+            # In-process-only feature: it runs inside the engine through
+            # the plugin entry point, so exec time has nothing to inject —
+            # but the Summary must still account for it, or its absence
+            # would be unexplained.
             decisions.append(
                 Decision(
                     feature,

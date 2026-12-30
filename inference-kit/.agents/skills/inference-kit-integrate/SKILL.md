@@ -40,7 +40,7 @@ Do not guess when the mechanism is unclear — ask. A wrong timing judgment is t
 | Must monkey-patch an in-process engine/stdlib object | in-process channel | `apply(ctx) -> ApplyResult` |
 | Needs the engine's official hook framework (e.g. SGLang HookRegistry) | engine plugin layer | see `references/sglang.md` / `references/vllm.md` |
 
-A feature declares **exactly one** of plan / apply. When the same tuning works differently on the two engines (common — the inversion-of-control direction differs), dispatch on `ctx.engine` inside one feature's plan; do not split it into two features.
+A feature declares **at least one** of plan / apply (both when one switch must inject launch flags and hook the running engine). When the same tuning works differently on the two engines (common — the inversion-of-control direction differs), dispatch on `ctx.engine` inside one feature's plan; do not split it into two features.
 
 **Home decision**:
 

@@ -50,6 +50,8 @@ the engine command, passed through verbatim. Configure via IK_* env vars:
   IK_DRY_RUN=1        print the Feature Summary and exit without exec'ing
   IK_WRAPPED=1        set automatically on the exec'd engine — features only
                       apply in processes launched by inferencekit
+  IK_ENGINE=<name>    set automatically next to IK_WRAPPED: the recognized
+                      engine, read by the process-start hook
   IK_ENGINE_PLUGINS_BLOCK=<names>
                       comma-separated engine plugin (entry-point) names to
                       keep the engine from loading. inference-kit observes
@@ -86,6 +88,37 @@ features:
     vLLM >= 0.19.2: injects --numa-bind (numactl + multi-node required);
     sglang: nothing injected, the Summary explains what the engine already
     does (auto-binds since 0.5.10)
+  observability (level 2, sglang)  turn on the engine's telemetry signals and
+    hook them in-process. One feature, four signals, each its own switch:
+    IK_TRACE=1            --enable-trace + OTLP endpoint; in-process: request
+                          root spans normalised to 'chat {model}' + gen_ai
+                          attributes, trace-id ratio sampling, spans only for
+                          requests carrying traceparent, a first_token event,
+                          a request_end JSONL line per request and the client
+                          x-request-id on the root span
+    IK_FPM=1              --enable-forward-pass-metrics; in-process: publisher
+                          gated to attention-CP rank 0, decode batches without
+                          seq_lens_cpu skipped
+    IK_KV_EVENTS=1        --kv-events-config
+    IK_METRICS=1          --enable-metrics (the only signal on by default)
+    Unset signals default to off except IK_METRICS. A flag the user already
+    passed is kept (that signal's flags are not injected). Each signal's
+    packages are probed before injection; a missing one skips that signal
+    only, with the pip install command in the Summary.
+    IK_TRACE_OTLP_ENDPOINT=<url>  collector for --otlp-traces-endpoint; falls
+                          back to OTEL_EXPORTER_OTLP_ENDPOINT; trace is skipped
+                          when neither is set
+    IK_TRACE_LEVEL=2             SGLANG_TRACE_LEVEL
+    IK_TRACE_ASYNC=1             inject SGLANG_TRACE_ASYNC=1 (async exporter)
+    IK_TRACE_SAMPLER_ARG=0.1     root span sampling ratio in [0, 1]
+    IK_TRACE_REQUIRE_HEADER_KEEP_INTERNAL=1  keep native tracing for
+                          engine-internal contexts (mooncake, hicache) when
+                          gating headerless requests
+    IK_FASTAPI_TELEMETRY=off|header  FastAPI native HTTP telemetry when trace
+                          is on: off (default) disables it for every request;
+                          header keeps it for requests carrying traceparent
+    IK_FPM_IPC_NAME=ipc:///var/run/sglang-fpm/fpm  FPM IPC base name
+    IK_KV_EVENTS_CONFIG=<json>   --kv-events-config value (JSON object)
 
 extensions:
   IK_EXTENSION_DIR=<dir[:dir...]>  load extensions from directories (absolute
@@ -391,6 +424,7 @@ def main() -> None:
         # from a stray env var. Never set on an unrecognized command — that
         # path stays byte-identical to running without inference-kit.
         final_env[registry.WRAPPED] = "1"
+        final_env[registry.ENGINE_VAR] = engine
         if report is not None:
             final_env.update(report.inject)
         if config is not None and config.path is not None:

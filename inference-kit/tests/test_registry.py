@@ -419,17 +419,21 @@ def apply_feature(name="pf", level=1, engines=("sglang",), apply=None, cost="non
 
 
 class TestProcessFeatures(unittest.TestCase):
-    def test_feature_declares_exactly_one_of_plan_apply(self):
-        with self.assertRaises(ValueError):
+    def test_feature_declares_at_least_one_of_plan_apply(self):
+        with self.assertRaises(ValueError) as caught:
             registry.Feature(name="x", level=1, engines=frozenset({"sglang"}))
-        with self.assertRaises(ValueError):
-            registry.Feature(
-                name="x",
-                level=1,
-                engines=frozenset({"sglang"}),
-                plan=lambda ctx: Injection(),
-                apply=lambda ctx: registry.ApplyResult(applied=True),
-            )
+        self.assertIn("at least one", str(caught.exception))
+        # Both halves in one feature is a valid shape: the exec path runs
+        # plan, the engine process runs apply.
+        both = registry.Feature(
+            name="x",
+            level=1,
+            engines=frozenset({"sglang"}),
+            plan=lambda ctx: Injection(env={"A": "1"}),
+            apply=lambda ctx: registry.ApplyResult(applied=True),
+        )
+        result = plan_one(both, {"IK_ALL": "1"})
+        self.assertEqual(result.env, {"A": "1"})
 
     def test_enabled_process_feature_injects_nothing(self):
         result = plan_one(apply_feature(), {"IK_ALL": "1"})

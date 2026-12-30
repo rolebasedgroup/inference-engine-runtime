@@ -27,7 +27,7 @@ registry.register(
     "my_cache",            # name is the switch: IK_MY_CACHE; lowercase snake_case
     level=2,               # risk axis 0-3
     engines=(SGLANG,),     # non-empty; unsupported engines are gated out with a recorded reason
-    plan=plan,             # exactly one of plan / apply, else ValueError
+    plan=plan,             # at least one of plan / apply, else ValueError
     cost="none",           # none | startup | runtime; metadata only, never part of a decision
 )
 ```

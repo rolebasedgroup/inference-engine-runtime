@@ -56,7 +56,9 @@ IK_EXTENSION_DIR=/opt/ik-plugins IK_ALL=2 inferencekit sglang serve --model-path
 1. **import 即注册。** 模块体在 import 时调用 `inference_kit.registry.register(...)`,
    除注册外顶层不得有任何副作用(不打印、不 patch、不启线程)。内置 feature 就是这么
    写的,`inference_kit/features/*.py` 可作参考。
-2. **两类通道任选其一**,与内置 feature 相同:
+2. **两类通道至少声明其一**,与内置 feature 相同;可以同时声明两者(例如一个 feature
+   既注入启动 flag,又在引擎进程内挂钩子),此时 exec 路径运行 `plan`、引擎进程运行
+   `apply`,各自在所属进程的 Summary 里汇报:
    - `plan(ctx) -> Injection`:launcher 期产出 env/argv 增量(exec 通道);
    - `apply(ctx) -> ApplyResult`:引擎进程内 monkey-patch(in-process 通道)。
 
