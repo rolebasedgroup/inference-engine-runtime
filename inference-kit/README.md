@@ -51,6 +51,36 @@ wheel 是纯 Python 的 `py3-none-any`、零运行时依赖。发布镜像(`Dock
   安装,避免出现两份 dist-info 引起歧义。
 - **只读挂载无影响**:launcher 与 shim 都不写包目录。
 
+## Configuration file
+
+`IK_*` settings can also live in a TOML file — the same keys the env vars
+use, explicit env vars always winning:
+
+- `IK_CONFIG_FILE=<path>` pins an explicit file; otherwise
+  `inferencekit.toml` / `.inferencekit.toml` / `pyproject.toml` (with a
+  `[tool.inferencekit]` table) is searched from the working directory
+  upward, first hit wins.
+- Python ≥ 3.11 needs nothing; on 3.9/3.10 install the optional parser:
+  `pip install inference-kit[toml]` (without it the file is ignored with a
+  warning).
+
+```toml
+# inferencekit.toml
+level = 1                          # IK_ALL
+
+[features.python_pipe_size]
+enabled = true                     # IK_PYTHON_PIPE_SIZE
+size-bytes = "64k"                 # IK_PYTHON_PIPE_SIZE_BYTES
+```
+
+Feature plugins declare their own file keys via `registry.register(...,
+params={"file-key": "IK_VAR"})`; unknown sections and keys warn and are
+ignored.
+
+The staged `/ik` directory carries no extras (`pip install --no-deps`
+skips them), so an engine image on Python 3.9/3.10 that should honour the
+file needs `tomli` added to the directory as well.
+
 ## 两支柱
 
 | 支柱 | 职责 | 状态 |
@@ -62,7 +92,7 @@ wheel 是纯 Python 的 `py3-none-any`、零运行时依赖。发布镜像(`Dock
 
 | 文档 | 内容 |
 |---|---|
-| [docs/FEATURES.md](docs/FEATURES.md) | **feature 插件编写指南** —— `IK_FEATURE_DIR` 外部插件、gate 链、合并规则 |
+| [docs/FEATURES.md](docs/FEATURES.md) | **feature 插件编写指南** —— `IK_EXTENSION_DIR` 外部插件、gate 链、合并规则 |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | **依赖结构** —— 运行期只用标准库,开发期只加 Ruff |
 
 两个值得先读的结论:

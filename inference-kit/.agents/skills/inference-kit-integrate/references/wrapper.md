@@ -27,7 +27,7 @@ Three rules that must never break: execvpe replaces the process (no fork — sig
 | `IK_ALL=0..3` | Enable every feature with level ≤ N; unset defaults to 0 (fully inert) |
 | `IK_<FEATURE>=0/1` | Force one feature off/on (1 bypasses level, not engine support or prechecks) |
 | `IK_DRY_RUN=1` | Print the Summary and the final command without exec'ing |
-| `IK_FEATURE_DIR=<abs[:abs...]>` | External feature-plugin directories |
+| `IK_EXTENSION_DIR=<abs[:abs...]>` | External extension directories |
 | `IK_WRAPPED=1` | Stamped automatically by the launcher; never set by users |
 | `IK_<FEATURE>_<PARAM>` | Feature configuration values (switch and value stay separate) |
 
@@ -50,6 +50,6 @@ Kubernetes note: work that must happen at Pod admission time (securityContext ca
 
 ## Reading the Summary (self-proof)
 
-Printed to stderr before exec: ENABLED lists every injected argv/env line (matching what `ps` will show), SKIPPED gives every reason, WARNINGS covers kept user values, feature conflicts, and correctness reminders, and FEATURE PLUGINS reports external-directory loads and failures. **The first troubleshooting step is always reading the Summary**: for "still slow", first determine whether the feature is ENABLED or skipped, and at which gate.
+Printed to stderr before exec: ENABLED lists every injected argv/env line (matching what `ps` will show), SKIPPED gives every reason, WARNINGS covers kept user values, feature conflicts, and correctness reminders, and EXTENSIONS reports external-directory loads and failures. **The first troubleshooting step is always reading the Summary**: for "still slow", first determine whether the feature is ENABLED or skipped, and at which gate.
 
 `IK_ALL=0` (or no IK_* at all) is the byte-for-byte escape hatch: argv/env identical to what the user typed. ConfigError is the only case that blocks startup (exit 78), and the escape hatch disables it too.

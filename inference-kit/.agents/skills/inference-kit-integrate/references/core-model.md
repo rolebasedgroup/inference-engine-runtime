@@ -1,6 +1,6 @@
 # Core programming model (registry / gate chain / merging / external plugins)
 
-Source anchors: `inference_kit/registry.py`, `inference_kit/runtime.py`, `inference_kit/feature_loader.py`. If this document and the source disagree, the source wins.
+Source anchors: `inference_kit/registry.py`, `inference_kit/runtime.py`, `inference_kit/extension_loader.py`. If this document and the source disagree, the source wins.
 
 ## Table of contents
 
@@ -9,7 +9,7 @@ Source anchors: `inference_kit/registry.py`, `inference_kit/runtime.py`, `infere
 3. [Gate chain and switch semantics](#gate-chain)
 4. [Merge rules](#merge-rules)
 5. [Self-proof discipline](#self-proof-discipline)
-6. [External feature plugins (IK_FEATURE_DIR)](#external-plugins)
+6. [External extensions (IK_EXTENSION_DIR)](#external-plugins)
 7. [Test conventions](#test-conventions)
 
 ## Registration API
@@ -33,7 +33,7 @@ registry.register(
 ```
 
 - **Import-time registration**: the module top level only calls register, nothing else. Built-in references: `inference_kit/features/access_log_filter.py` (plan, per-engine dispatch), `numa_affinity.py` (plan, version gating), `python_pipe_size.py` (apply, probe + idempotent patch).
-- Registration order is injection order. Duplicate names and reserved names (`all`/`wrapped`/`feature_dir`/`dry_run`) raise ValueError.
+- Registration order is injection order. Duplicate names and reserved names (`all`/`wrapped`/`dry_run`/`extension_dir`) raise ValueError.
 - The module-level `_REGISTRY` exists only for self-registration; every decision function takes features explicitly, so tests never touch global state.
 
 ## Data shapes
@@ -86,24 +86,24 @@ otherwise → skip ("level N > IK_ALL=M")
 
 ## Self-proof discipline
 
-- Launcher: prints the Feature Summary before exec (ENABLED with each env/argv line, SKIPPED with each reason, WARNINGS, FEATURE PLUGINS load report). `IK_DRY_RUN=1` prints without exec'ing.
+- Launcher: prints the Feature Summary before exec (ENABLED with each env/argv line, SKIPPED with each reason, WARNINGS, EXTENSIONS load report). `IK_DRY_RUN=1` prints without exec'ing.
 - Inside the engine (`runtime.render`): at most one `[inference-kit] <name>: applied|NOT applied|skipped — ...` line per enabled feature, plus one line per warning. **With no IK_* switch set the output must be empty** — an engine ignoring inference-kit must be byte-identical to one where it was never installed. Two exceptions: a user-forced (`IK_<NAME>=1`) feature rejected by a gate must speak up; a missing IK_WRAPPED with any activation request gets one line naming the fix.
 - `runtime.apply_all` never raises: a crashing feature is recorded as a not-applied outcome; the engine must survive.
 
 ## External plugins
 
-Directories listed in `IK_FEATURE_DIR` (`os.pathsep`-separated **absolute** paths) hold top-level `*.py` files or packages (with `__init__.py`) that import-register exactly like built-ins. Both activation paths load them: the launcher (after engine detection, before any decision) and the engine process (via the sglang plugin entry, after the wrapper gate). Same programming model, same gate chain, same Summary.
+Directories listed in `IK_EXTENSION_DIR` (`os.pathsep`-separated **absolute** paths) hold top-level `*.py` files or packages (with `__init__.py`) that import-register exactly like built-ins. Both activation paths load them: the launcher (after engine detection, before any decision) and the engine process (via the sglang plugin entry, after the wrapper gate). Same programming model, same gate chain, same Summary.
 
 - `_`/`.`-prefixed entries are skipped (helpers live there); the directory is **not** added to sys.path (a plugin named `sglang.py` cannot shadow the real package); relative imports inside packages work.
 - Directories are processed in order, files sorted by name; normalized duplicates load once; loaded once per process (the engine calls its entry point more than once).
-- Failures are isolated per plugin and reported line by line in the Summary's FEATURE PLUGINS section: import exceptions, **registering zero features** (a top-level entry must be a plugin, not a helper), reserved/duplicate names. Directory-level errors (relative path, missing directory) are recorded too.
+- Failures are isolated per plugin and reported line by line in the Summary's EXTENSIONS section: import exceptions, **registering zero features** (a top-level entry must be a plugin, not a helper), reserved/duplicate names. Directory-level errors (relative path, missing directory) are recorded too.
 - The engine process does not repeat load failures (the launcher already reported them on the same stderr).
-- Trust model: plugin code runs in the launcher and in every engine process; `IK_FEATURE_DIR` is deployment configuration on par with `pip install`, not a security boundary.
+- Trust model: plugin code runs in the launcher and in every engine process; `IK_EXTENSION_DIR` is deployment configuration on par with `pip install`, not a security boundary.
 
 ## Test conventions
 
 - unittest style (pytest-compatible): `uv run --with pytest pytest tests/ -q`; ruff for lint/format.
-- Gate-logic tests call `registry.decide/plan` with features passed explicitly, never relying on the global registry; when a module-level registry/cache is involved, use that module's test seam (e.g. `feature_loader._reset()`).
+- Gate-logic tests call `registry.decide/plan` with features passed explicitly, never relying on the global registry; when a module-level registry/cache is involved, use that module's test seam (e.g. `extension_loader._reset()`).
 - The engine is not installed in the test environment: mock `importlib.metadata.version` / `installed_version`, fabricate engine modules with `ModuleType` (see `tests/test_vllm_plugin.py`, `tests/test_numa_affinity.py`).
 - Every feature's tests cover at least: default inert, each gate branch, user-value precedence, skip reasons, and (apply) idempotence plus crash survival.
 - Verify the CLI layer with `IK_DRY_RUN=1` (see `tests/test_cli.py`).
