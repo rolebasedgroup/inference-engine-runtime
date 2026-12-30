@@ -155,3 +155,27 @@ in-process 两条路径共同 import 的模块（feature 模块天然满足）�
 in-tree feature > 外部 extension（按 `IK_EXTENSION_DIR` 目录顺序）> 目录内字典序。注册
 顺序即注入顺序，先注册者胜；冲突警告点明双方的来源类别（in-tree feature / extension），
 被丢弃的一方不改写胜出者的值。
+
+## sglang Envs default 槽位注入（进程内，embedded 场景的 env 通道）
+
+嵌入 SGLang 而不经 launcher（Ray Engine、批量推理）时 exec 半没有进程可跑，in-process
+插件通道就是全部。对"sglang 配置类环境变量"，这条通道有一个结构性缝：sglang 的
+`EnvField.get()` **每次访问先读 `os.environ`，未设才回退 `field.default`**，因此
+in-process feature 只钉 default 槽位、**不写 `os.environ`**：
+
+- **用户显式值结构性优先**——优先级是引擎自己 `get()` 的读取顺序，不靠我们写对守卫；
+  用户事后 `field.set()` 写的还是 env，同样压过 default；
+- `is_set()` 保持诚实，`ps`/env dump 无污染，子进程环境零外溢；
+- 每个引擎进程（scheduler 子进程含内）各自 register → 各自重钉，spawn 继承无关紧要。
+
+**逐变量核对清单**（每个想走这条缝的变量必须过，无一刀切）：① 字段在 Envs 注册表
+（`getattr` 守卫接住字段消失 → not-applied 退场）；② 消费点晚于 `register()`；
+③ default 是 plain 值非 callable。已知不可达：`SGLANG_PLUGINS`（读取先于任何插件代码，
+见上文引擎插件门禁）、import 期消费的字段、注册表之外的裸读残留。
+
+首个客户：`mm_skip_compute_hash`（level 2）——把 `SGLANG_MM_SKIP_COMPUTE_HASH` 的
+default 钉成 True。取舍：省掉 tokenizer 事件循环上对大特征张量的逐项 hash CPU，代价是
+放弃多模态缓存复用（每项拿新身份，processor/radix 缓存无法跨请求命中）——一次性/嵌入
+负载几乎不重用输入，正中靶心；重复输入的在线服务应保持关闭。两个消费点均在请求期晚读
+（`multimodal/processors/hash_executor.py`、`multimodal/cache/identity.py`）。
+embedded 激活手势：`IK_<NAME>=1 IK_WRAPPED=1`（worker 继承的 pod 环境，Ray 零改动）。

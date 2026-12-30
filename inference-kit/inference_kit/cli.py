@@ -87,6 +87,11 @@ features:
     sglang: nothing injected, the Summary explains what the engine already
     does (auto-binds since 0.5.10)
 
+  mm_skip_compute_hash (level 2)  skip per-item multimodal content hashing:
+    saves tokenizer-loop CPU, gives up mm cache reuse. In-process via
+    sglang.srt.plugins — pins the sglang Envs default, so a user-set
+    SGLANG_MM_SKIP_COMPUTE_HASH still wins.
+
 extensions:
   IK_EXTENSION_DIR=<dir[:dir...]>  load extensions from directories (absolute
                                    paths, ':'-separated). Every top-level *.py
