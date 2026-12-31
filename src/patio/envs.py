@@ -171,6 +171,39 @@ ROLE_INDEX = os.getenv("RBG_ROLE_INDEX")
 LWS_GROUP_SIZE = os.getenv("LWS_GROUP_SIZE")
 
 
+# FPM observation plane (read at call time, not import time, so --fpm can override env)
+def get_fpm_settings() -> dict:
+    return {
+        "ipc_base": os.getenv("FPM_IPC_BASE"),
+        "dp_ranks": os.getenv("FPM_DP_RANKS", "0"),
+        "max_age_seconds": float(os.getenv("FPM_MAX_AGE_SECONDS", "15")),
+        # Loopback by default: relayed frames carry per-request scheduling
+        # detail, so a cross-host consumer must be opted into explicitly.
+        "relay_endpoint": os.getenv("FPM_RELAY_ENDPOINT", "tcp://127.0.0.1:5559"),
+        "dp_size": os.getenv("FPM_DP_SIZE"),
+        "group_size": os.getenv("RBG_LWP_GROUP_SIZE"),
+        "worker_index": os.getenv("RBG_LWP_WORKER_INDEX"),
+    }
+
+
+# Load observation plane (read at call time, same discipline as FPM)
+def get_load_settings() -> dict:
+    return {
+        "engine_endpoint": os.getenv("INFERENCE_ENGINE_ENDPOINT", "http://localhost:30000"),
+        "interval_seconds": float(os.getenv("LOAD_POLL_INTERVAL_SECONDS", "5")),
+        "max_age_seconds": float(os.getenv("LOAD_MAX_AGE_SECONDS", "15")),
+    }
+
+
+# KV observation plane (read at call time, same discipline as FPM)
+def get_kv_settings() -> dict:
+    return {
+        "sub_endpoint": os.getenv("KV_EVENTS_ENDPOINT", "tcp://127.0.0.1:5557"),
+        # Loopback by default: the relayed stream contains prompt token ids.
+        "relay_endpoint": os.getenv("KV_RELAY_ENDPOINT", "tcp://127.0.0.1:5558"),
+    }
+
+
 def get_topo_register_endpoint() -> str | None:
     if _topo_register_endpoint:
         return _topo_register_endpoint

@@ -15,11 +15,14 @@ from patio.adapters.router.factory import create_router_adapter
 from patio.config import MotorController, canonical_topo_type
 from patio.events.executor import EventExecutor, MemorySignalSource, SignalSource
 from patio.events.loader import load_event_bindings
+from patio.events.plugins.discovery import register_discovery_callbacks
 from patio.events.plugins.sglang import register_sglang_callbacks
 from patio.events.plugins.vllm import register_vllm_callbacks
 from patio.events.registry import callback_plugins
+from patio.lifecycle.pod_labels import KubernetesPodLabelClient
 from patio.lifecycle.signal_file import FileSignalSource
 from patio.lifecycle.signal_label import KubernetesSignalLabelSource
+from patio.lifecycle.telemetry import LifecycleTelemetry
 from patio.logger import init_logger
 
 
@@ -40,6 +43,8 @@ class PatioApplication:
         end_retry_times: int | None = None,
         end_retry_interval: float | None = None,
         end_timeout: float | None = None,
+        pod_label_client: KubernetesPodLabelClient | None = None,
+        telemetry: LifecycleTelemetry | None = None,
     ):
         self.worker_info = worker_info
         self.topo_type = topo_type
@@ -92,7 +97,22 @@ class PatioApplication:
             register_vllm_callbacks(self.router_adapter, self.engine_probe, plugins)
         else:
             raise ValueError(f"unsupported topology type: {topo_type}")
+
+        self.pod_label_client = pod_label_client or KubernetesPodLabelClient()
+        self.telemetry = telemetry or LifecycleTelemetry()
+        discovery_callbacks = register_discovery_callbacks(self.pod_label_client, self.telemetry, registry=plugins)
+
         start_callbacks, end_callbacks, hook_bindings = load_event_bindings(self.events_config, plugins=plugins)
+        # Reading the serving label costs a Kubernetes API call, so only do it
+        # when this application actually gates serving through discovery.
+        self._serving_gate_enabled = any(
+            callback in discovery_callbacks
+            for callback in (
+                *(callback for _, callback in hook_bindings),
+                *start_callbacks,
+                *end_callbacks,
+            )
+        )
         self.signal_source = signal_source if signal_source is not None else self._select_signal_source(hook_bindings)
 
         # Keep the legacy heartbeat contract: when startup onboards this
@@ -123,7 +143,11 @@ class PatioApplication:
             start_callbacks=start_callbacks,
             end_callbacks=end_callbacks,
             hook_bindings=tuple(
-                (signal, self._wrap_hook_callback(signal, callback)) for signal, callback in hook_bindings
+                (
+                    signal,
+                    self._wrap_hook_callback(signal, self.telemetry.wrap_hook(signal, callback)),
+                )
+                for signal, callback in hook_bindings
             ),
             signal_source=self.signal_source,
             poll_interval=self.poll_interval,
@@ -219,6 +243,11 @@ class PatioApplication:
         if validate is not None:
             await validate()
         await self.executor.run_start()
+        if self._serving_gate_enabled:
+            try:
+                await self.telemetry.refresh_gate_state(self.pod_label_client)
+            except Exception:
+                self.logger.warning("initial serving gate state read failed", exc_info=True)
         self._stop_event.clear()
         if self.executor.hook_bindings:
             self._loop_task = asyncio.create_task(

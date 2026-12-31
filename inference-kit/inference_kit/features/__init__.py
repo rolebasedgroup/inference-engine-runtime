@@ -8,11 +8,13 @@ side-effect free.
 from inference_kit.features import (
     access_log_filter,
     numa_affinity,
+    observability,
     python_pipe_size,
 )
 
 __all__ = [
     "access_log_filter",
     "numa_affinity",
+    "observability",
     "python_pipe_size",
 ]

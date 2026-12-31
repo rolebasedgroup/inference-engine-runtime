@@ -16,7 +16,8 @@ byte-identical to one where inference-kit was never installed. The one
 exception is a user-forced feature (``IK_<NAME>=1``) that a gate then
 rejected: that silence would be a lie, so it gets a line. The second
 exception is the wrapper gate: absent marker plus any activation request
-prints exactly one line naming the fix.
+prints exactly one line naming the fix. The third is an unknown scenario
+name: exactly one fallback line per process.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from inference_kit import deps, registry
+from inference_kit import config_file, deps, registry
 from inference_kit.registry import ApplyResult, Context, Feature
 
 
@@ -48,6 +49,13 @@ class ApplyOutcome:
 class ApplyReport:
     engine: str | None
     level: int
+    scenario: str | None = None
+    """Name of the active scenario preset, if IK_SCENARIO resolved."""
+    scenario_warnings: Sequence[str] = ()
+    """Unresolved-name and broken-scenario warnings the user must see
+    in-process; the launcher's Summary already explained unregistered
+    members — but a broken scenario refused by the launcher only reaches
+    this path when the runtime was wired by hand, so it is shown here too."""
     wrapped: bool = True
     """Whether the wrapper marker was present — features refuse to apply
     without it. Defaults to True so hand-built reports are not gated."""
@@ -65,8 +73,19 @@ def apply_all(engine: str, env: Mapping[str, str] | None = None) -> ApplyReport:
     and a spawn child's ``sys.argv`` is multiprocessing bootstrap noise, not
     the user's command. In-process features must gate on ``env`` alone.
     """
-    env = os.environ if env is None else env
-    level = registry.resolve_level(env)
+    if env is None:
+        # Defensive only: the sglang plugin passes the merged env explicitly.
+        # Bare calls (tests, hand-wiring) still see file config.
+        env = config_file.merged(os.environ, quiet=registry.is_wrapped(os.environ))
+    resolution = registry.resolve_scenario(env, engine)
+    scenario = resolution.scenario
+    level = registry.effective_level(env, scenario)
+    # Soft (unknown name) lines print only when nothing resolved — same as
+    # before. Broken lines always print: the launcher refused this launch,
+    # so reaching here means the runtime was hand-wired, and silence would
+    # hide a configuration the operator believed was active.
+    unknown = resolution.warnings if scenario is None else ()
+    scenario_warnings = (*unknown, *resolution.broken)
     wrapped = registry.is_wrapped(env)
     outcomes: list[ApplyOutcome] = []
 
@@ -89,7 +108,7 @@ def apply_all(engine: str, env: Mapping[str, str] | None = None) -> ApplyReport:
                 )
             )
             continue
-        decision = registry.decide(feature, engine, level, env)
+        decision = registry.decide(feature, engine, level, env, scenario)
         if not decision.enabled:
             outcomes.append(
                 ApplyOutcome(
@@ -141,22 +160,40 @@ def apply_all(engine: str, env: Mapping[str, str] | None = None) -> ApplyReport:
             )
         )
 
-    return ApplyReport(engine=engine, level=level, wrapped=wrapped, outcomes=tuple(outcomes))
+    return ApplyReport(
+        engine=engine,
+        level=level,
+        scenario=scenario.name if scenario is not None else None,
+        scenario_warnings=tuple(scenario_warnings),
+        wrapped=wrapped,
+        outcomes=tuple(outcomes),
+    )
 
 
 def render(report: ApplyReport) -> str:
+    lines = []
+    if report.scenario_warnings:
+        # An activation request that could not be honored — staying silent
+        # would be a lie, the same exception class as a forced feature a
+        # gate rejected.
+        lines.extend(f"[inference-kit] {w}" for w in report.scenario_warnings)
     if not report.wrapped:
         # Unwrapped: everything is off for one reason, so one line — but
         # only when the user actually asked for something. An engine with
-        # no IK_* switches must stay byte-identical.
-        if report.level > 0 or any(o.forced for o in report.outcomes):
-            return (
+        # no IK_* switches must stay byte-identical. A scenario request
+        # (resolved or not) is an activation request like IK_ALL>0.
+        if (
+            report.level > 0
+            or report.scenario is not None
+            or report.scenario_warnings
+            or any(o.forced for o in report.outcomes)
+        ):
+            lines.append(
                 "[inference-kit] disabled — launch via 'inferencekit <engine "
-                "command...>' to enable features (IK_WRAPPED not set)\n"
+                "command...>' to enable features (IK_WRAPPED not set)"
             )
-        return ""
+        return "".join(line + "\n" for line in lines)
 
-    lines = []
     for outcome in report.outcomes:
         if not outcome.enabled and not outcome.forced:
             continue

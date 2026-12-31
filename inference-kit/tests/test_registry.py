@@ -38,15 +38,57 @@ class TestFeatureValidation(unittest.TestCase):
 
 
 class TestReservedNames(unittest.TestCase):
+    def test_config_file_is_reserved(self):
+        # IK_CONFIG_FILE is the launcher's config-file path: a feature switch
+        # of that name would be read as a path and fail the launch (exit 78).
+        self.assertIn("config_file", registry._RESERVED_NAMES)
+        with self.assertRaises(ValueError) as ctx:
+            feature(name="config_file")
+        self.assertIn("IK_CONFIG_FILE", str(ctx.exception))
+
     def test_rejects_reserved_names(self):
-        for name in ("all", "wrapped", "dry_run", "feature_dir", "All"):
+        for name in (
+            "all",
+            "wrapped",
+            "dry_run",
+            "engine_plugins_block",
+            "extension_dir",
+            "All",
+        ):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 feature(name=name)
+
+    def test_every_framework_variable_name_is_refused(self):
+        # Iterating the set itself pins the union: every name the launcher
+        # owns a variable for is unavailable as a feature name.
+        for name in registry._RESERVED_NAMES:
+            with self.subTest(name=name), self.assertRaises(ValueError) as ctx:
+                feature(name=name)
+            self.assertIn("reserved", str(ctx.exception))
 
     def test_error_names_the_colliding_switch(self):
         with self.assertRaises(ValueError) as ctx:
             feature(name="all")
         self.assertIn("IK_ALL", str(ctx.exception))
+
+    def test_ordinary_names_are_fine(self):
+        self.assertNotIn(feature(name="ordinary").name, registry._RESERVED_NAMES)
+
+
+class TestConflictsPlugins(unittest.TestCase):
+    def test_defaults_to_empty(self):
+        self.assertEqual(feature().conflicts_plugins, frozenset())
+
+    def test_register_accepts_declared_conflicts(self):
+        feat = registry.register(
+            "conflicter",
+            level=1,
+            engines=("sglang",),
+            plan=lambda ctx: Injection(),
+            conflicts_plugins=("rival_plugin", "another"),
+        )
+        self.assertEqual(feat.conflicts_plugins, frozenset({"rival_plugin", "another"}))
+        self.addCleanup(registry._REGISTRY.pop, "conflicter", None)
 
 
 class TestResolveLevel(unittest.TestCase):
@@ -170,6 +212,60 @@ class TestPlanning(unittest.TestCase):
         self.assertIsNone(result.engine)
 
 
+class TestPlanCrashIsolation(unittest.TestCase):
+    """A plan() that crashes or returns garbage costs its feature alone,
+    never the launch. IK_EXTENSION_DIR extension modules register through the
+    same registry.register and run through the same plan() — this is the
+    bar they are held to, same as built-ins."""
+
+    @staticmethod
+    def _crashing(_ctx):
+        raise RuntimeError("plugin bug")
+
+    def test_crash_is_recorded_not_raised(self):
+        result = plan_one(feature(plan=self._crashing), {"IK_ALL": "1"})
+        decision = result.decisions[0]
+        self.assertFalse(decision.enabled)
+        self.assertIn("plan() raised RuntimeError: plugin bug", decision.reason)
+
+    def test_crash_warns_even_when_the_plan_is_otherwise_a_noop(self):
+        # Forced + crashed + nothing else enabled: is_noop would suppress
+        # the summary, and a silent skip is indistinguishable from "helped".
+        result = plan_one(feature(plan=self._crashing), {"IK_DEMO": "1"})
+        self.assertTrue(result.is_noop)
+        self.assertEqual(
+            result.warnings,
+            ("demo: plan() raised RuntimeError: plugin bug",),
+        )
+
+    def test_crashing_feature_does_not_starve_healthy_ones(self):
+        healthy = feature(name="healthy", plan=lambda ctx: Injection(env={"K": "v"}))
+
+        result = registry.plan(
+            [healthy, feature(name="crashy", plan=self._crashing)],
+            "sglang",
+            ARGV,
+            {"IK_ALL": "1"},
+        )
+
+        self.assertEqual(result.env, {"K": "v"})
+        decisions = {d.feature.name: d for d in result.decisions}
+        self.assertTrue(decisions["healthy"].enabled)
+        self.assertFalse(decisions["crashy"].enabled)
+        self.assertIn("crashy: plan() raised RuntimeError", result.warnings[0])
+
+    def test_non_injection_return_is_handled_as_misbehavior(self):
+        # A plan that forgets `return` hands None to the merge loop, which
+        # would AttributeError *outside* the crash guard — same violation,
+        # same treatment.
+        result = plan_one(feature(plan=lambda ctx: None), {"IK_ALL": "1"})
+
+        decision = result.decisions[0]
+        self.assertFalse(decision.enabled)
+        self.assertIn("plan() returned None", decision.reason)
+        self.assertEqual(result.warnings, ("demo: plan() returned None",))
+
+
 class TestUserValueWins(unittest.TestCase):
     def test_existing_env_is_never_overwritten(self):
         def build(ctx):
@@ -211,7 +307,54 @@ class TestConflicts(unittest.TestCase):
         self.assertEqual(result.env, {"K": "1"})
         self.assertEqual(len(result.warnings), 1)
         self.assertIn("conflict on K", result.warnings[0])
-        self.assertIn("a set", result.warnings[0])
+        self.assertIn("in-tree feature 'a' set", result.warnings[0])
+
+    def test_conflict_warning_names_the_source_class_of_both_sides(self):
+        in_tree = registry.Feature(
+            name="base_a",
+            level=1,
+            engines=frozenset({"sglang"}),
+            plan=lambda ctx: Injection(env={"IK_X": "1"}),
+        )
+        ext_late = registry.Feature(
+            name="late_b",
+            level=1,
+            engines=frozenset({"sglang"}),
+            plan=lambda ctx: Injection(env={"IK_X": "2"}),
+        )
+        plan = registry.plan(
+            [in_tree, ext_late],
+            "sglang",
+            ARGV,
+            {"IK_ALL": "1"},
+            external=frozenset({"late_b"}),
+        )
+        self.assertEqual(plan.env["IK_X"], "1")  # first registered still wins
+        self.assertTrue(
+            any(
+                "in-tree feature 'base_a'" in w and "extension 'late_b'" in w for w in plan.warnings
+            ),
+            plan.warnings,
+        )
+
+    def test_conflict_warning_defaults_to_in_tree_when_external_unset(self):
+        in_tree = registry.Feature(
+            name="base_a",
+            level=1,
+            engines=frozenset({"sglang"}),
+            plan=lambda ctx: Injection(env={"IK_X": "1"}),
+        )
+        late = registry.Feature(
+            name="late_b",
+            level=1,
+            engines=frozenset({"sglang"}),
+            plan=lambda ctx: Injection(env={"IK_X": "2"}),
+        )
+        plan = registry.plan([in_tree, late], "sglang", ARGV, {"IK_ALL": "1"})
+        self.assertTrue(
+            any("in-tree feature 'late_b'" in w for w in plan.warnings),
+            plan.warnings,
+        )
 
     def test_agreeing_features_do_not_conflict(self):
         first = feature(name="a", plan=lambda ctx: Injection(env={"K": "1"}))
@@ -276,17 +419,21 @@ def apply_feature(name="pf", level=1, engines=("sglang",), apply=None, cost="non
 
 
 class TestProcessFeatures(unittest.TestCase):
-    def test_feature_declares_exactly_one_of_plan_apply(self):
-        with self.assertRaises(ValueError):
+    def test_feature_declares_at_least_one_of_plan_apply(self):
+        with self.assertRaises(ValueError) as caught:
             registry.Feature(name="x", level=1, engines=frozenset({"sglang"}))
-        with self.assertRaises(ValueError):
-            registry.Feature(
-                name="x",
-                level=1,
-                engines=frozenset({"sglang"}),
-                plan=lambda ctx: Injection(),
-                apply=lambda ctx: registry.ApplyResult(applied=True),
-            )
+        self.assertIn("at least one", str(caught.exception))
+        # Both halves in one feature is a valid shape: the exec path runs
+        # plan, the engine process runs apply.
+        both = registry.Feature(
+            name="x",
+            level=1,
+            engines=frozenset({"sglang"}),
+            plan=lambda ctx: Injection(env={"A": "1"}),
+            apply=lambda ctx: registry.ApplyResult(applied=True),
+        )
+        result = plan_one(both, {"IK_ALL": "1"})
+        self.assertEqual(result.env, {"A": "1"})
 
     def test_enabled_process_feature_injects_nothing(self):
         result = plan_one(apply_feature(), {"IK_ALL": "1"})
@@ -447,6 +594,38 @@ class TestRequires(unittest.TestCase):
         self.assertIn("pip install demo-pkg", decision.reason)
 
 
+class TestFeatureParams(unittest.TestCase):
+    def setUp(self):
+        # Probe features must not leak into the global registry: other
+        # suites iterate registered() (e.g. cli's usage test).
+        self._saved = dict(registry._REGISTRY)
+
+        def _restore():
+            registry._REGISTRY.clear()
+            registry._REGISTRY.update(self._saved)
+
+        self.addCleanup(_restore)
+
+    def test_params_default_to_empty(self):
+        feature = registry.register(
+            "params_probe_default",
+            level=1,
+            engines=("sglang",),
+            plan=lambda ctx: Injection(),
+        )
+        self.assertEqual(feature.params, {})
+
+    def test_params_target_must_be_ik_variable(self):
+        with self.assertRaises(ValueError):
+            registry.register(
+                "params_probe_bad",
+                level=1,
+                engines=("sglang",),
+                plan=lambda ctx: Injection(),
+                params={"url": "MX_SERVER_ADDRESS"},
+            )
+
+
 class TestIsForced(unittest.TestCase):
     def test_reads_only_an_explicit_on_switch(self):
         feat = feature(name="demo")
@@ -473,6 +652,292 @@ class TestIsWrapped(unittest.TestCase):
 
     def test_marker_name_is_stable(self):
         self.assertEqual(registry.WRAPPED, "IK_WRAPPED")
+
+
+class ScenarioCase(unittest.TestCase):
+    """Isolation for tests that define scenarios in the module registry."""
+
+    def setUp(self):
+        self._saved_scenarios = dict(registry._SCENARIOS)
+        self.addCleanup(self._restore_scenarios)
+
+    def _restore_scenarios(self):
+        registry._SCENARIOS.clear()
+        registry._SCENARIOS.update(self._saved_scenarios)
+
+
+class TestDefineScenario(ScenarioCase):
+    def test_defines_and_returns_the_scenario(self):
+        scenario = registry.define_scenario("lab", ("pf", "mx"), level=1)
+        self.assertEqual(scenario.name, "lab")
+        self.assertEqual(scenario.features, frozenset({"pf", "mx"}))
+        self.assertIs(registry._SCENARIOS["lab"], scenario)
+
+    def test_duplicate_name_is_refused(self):
+        registry.define_scenario("lab", (), level=1)
+        with self.assertRaises(ValueError) as ctx:
+            registry.define_scenario("lab", ("pf",), level=1)
+        self.assertIn("already defined", str(ctx.exception))
+
+    def test_blank_name_is_refused(self):
+        for name in ("", "   "):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                registry.define_scenario(name, (), level=1)
+
+    def test_name_is_stored_stripped(self):
+        scenario = registry.define_scenario("  lab  ", (), level=1)
+        self.assertEqual(scenario.name, "lab")
+        self.assertIn("lab", registry._SCENARIOS)
+
+    def test_empty_feature_list_is_a_legal_baseline(self):
+        scenario = registry.define_scenario("baseline", (), level=1)
+        self.assertEqual(scenario.features, frozenset())
+
+    def test_scenario_name_is_reserved_for_features(self):
+        with self.assertRaises(ValueError) as ctx:
+            feature(name="scenario")
+        self.assertIn("reserved", str(ctx.exception))
+
+    def test_level_is_stored_on_the_scenario(self):
+        scenario = registry.define_scenario("lab", ("pf",), level=2)
+        self.assertEqual(scenario.level, 2)
+
+    def test_level_out_of_range_is_refused_at_define_time(self):
+        for level in (-1, 4):
+            with self.subTest(level=level), self.assertRaises(ValueError) as ctx:
+                registry.define_scenario("lab", (), level=level)
+            self.assertIn("outside", str(ctx.exception))
+
+    def test_level_is_a_required_keyword(self):
+        with self.assertRaises(TypeError):
+            registry.define_scenario("lab", ())
+
+
+class TestResolveScenario(ScenarioCase):
+    def setUp(self):
+        super().setUp()
+        self.pf = registry.register(
+            "pf", level=1, engines=("sglang",), plan=lambda ctx: Injection()
+        )
+        self.addCleanup(registry._REGISTRY.pop, "pf", None)
+
+    def test_unset_means_none_without_warnings(self):
+        for env in ({}, {"IK_SCENARIO": "   "}):
+            with self.subTest(env=env):
+                resolution = registry.resolve_scenario(env)
+                self.assertIsNone(resolution.scenario)
+                self.assertEqual(resolution.warnings, ())
+                self.assertEqual(resolution.broken, ())
+
+    def test_known_name_resolves_with_stripping(self):
+        registry.define_scenario("lab", ("pf",), level=1)
+        resolution = registry.resolve_scenario({"IK_SCENARIO": " lab "})
+        self.assertEqual(resolution.scenario.name, "lab")
+        self.assertEqual(resolution.warnings, ())
+        self.assertEqual(resolution.broken, ())
+
+    def test_match_is_exact_and_case_sensitive(self):
+        registry.define_scenario("lab", (), level=1)
+        self.assertIsNone(registry.resolve_scenario({"IK_SCENARIO": "LAB"}).scenario)
+
+    def test_unknown_name_is_soft_not_broken(self):
+        resolution = registry.resolve_scenario({"IK_SCENARIO": "nope"})
+        self.assertIsNone(resolution.scenario)
+        self.assertEqual(resolution.broken, ())
+        self.assertEqual(
+            resolution.warnings,
+            ("unknown scenario 'nope' — falling back to IK_ALL level axis",),
+        )
+
+    def test_missing_member_is_broken(self):
+        registry.define_scenario("lab", ("pf", "ghost"), level=1)
+        resolution = registry.resolve_scenario({"IK_SCENARIO": "lab"})
+        self.assertIsNone(resolution.scenario)
+        self.assertEqual(resolution.warnings, ())
+        self.assertEqual(len(resolution.broken), 1)
+        self.assertIn("lab", resolution.broken[0])
+        self.assertIn("ghost", resolution.broken[0])
+
+    def test_engine_incompatible_member_is_broken(self):
+        registry.define_scenario("lab", ("pf",), level=1)
+        resolution = registry.resolve_scenario({"IK_SCENARIO": "lab"}, engine="vllm")
+        self.assertIsNone(resolution.scenario)
+        self.assertEqual(len(resolution.broken), 1)
+        self.assertIn("engine", resolution.broken[0])
+        clean = registry.resolve_scenario({"IK_SCENARIO": "lab"}, engine="sglang")
+        self.assertEqual(clean.scenario.name, "lab")
+        self.assertEqual(clean.broken, ())
+
+    def test_no_engine_arg_skips_the_compat_check(self):
+        registry.define_scenario("lab", ("pf",), level=1)
+        resolution = registry.resolve_scenario({"IK_SCENARIO": "lab"})
+        self.assertEqual(resolution.scenario.name, "lab")
+
+
+class TestScenarioIntegrityRefusal(ScenarioCase):
+    def setUp(self):
+        super().setUp()
+        self.pf = registry.register(
+            "pf", level=1, engines=("sglang",), plan=lambda ctx: Injection()
+        )
+        self.addCleanup(registry._REGISTRY.pop, "pf", None)
+
+    def test_plan_refuses_a_broken_scenario(self):
+        registry.define_scenario("lab", ("pf", "ghost"), level=1)
+        with self.assertRaises(ConfigError) as ctx:
+            registry.plan([self.pf], "sglang", ARGV, {"IK_SCENARIO": "lab"})
+        self.assertIn("ghost", str(ctx.exception))
+        self.assertIn("lab", str(ctx.exception))
+
+    def test_plan_refuses_an_engine_incompatible_scenario(self):
+        registry.define_scenario("lab", ("pf",), level=1)
+        with self.assertRaises(ConfigError) as ctx:
+            registry.plan([self.pf], "vllm", ARGV, {"IK_SCENARIO": "lab"})
+        self.assertIn("engine", str(ctx.exception))
+
+    def test_unknown_scenario_still_plans_soft(self):
+        plan = registry.plan([self.pf], "sglang", ARGV, {"IK_SCENARIO": "nope"})
+        self.assertIsNone(plan.scenario)
+        self.assertEqual(len(plan.warnings), 1)
+
+    def test_config_error_docstring_promises_no_absolute_zero(self):
+        # Spec acceptance #15: IK_ALL=0 is the escape hatch only in the
+        # absence of explicit gestures. (Kept from the pre-transaction
+        # TestResolveScenario; it pins the ConfigError contract, not the
+        # resolve shape.)
+        doc = registry.ConfigError.__doc__
+        self.assertIn("escape hatch", doc)
+        self.assertIn("IK_SCENARIO", doc)
+        self.assertNotIn("no features run, so no plan runs", doc)
+
+
+class TestEffectiveDial(ScenarioCase):
+    """The scenario slot is a boundary plus the effective dial."""
+
+    def setUp(self):
+        super().setUp()
+        self.inside = self._register("inside", 1)
+        self.headroom = self._register("headroom", 3)
+        self.outside = self._register("outside", 1)
+        registry.define_scenario("lab", ("inside", "headroom"), level=2)
+
+    def _register(self, name, level):
+        feat = registry.register(
+            name, level=level, engines=("sglang",), plan=lambda ctx: Injection()
+        )
+        self.addCleanup(registry._REGISTRY.pop, name, None)
+        return feat
+
+    def _decisions(self, env):
+        plan = registry.plan([self.inside, self.headroom, self.outside], "sglang", ARGV, env)
+        return {d.feature.name: d for d in plan.decisions}, plan
+
+    def test_default_is_the_verified_dial(self):
+        decisions, plan = self._decisions({"IK_SCENARIO": "lab"})
+        self.assertEqual(plan.level, 2)
+        self.assertEqual(plan.level_source, "scenario")
+        self.assertEqual(plan.scenario_dial, 2)
+        self.assertTrue(decisions["inside"].enabled)
+        self.assertEqual(decisions["inside"].reason, "enabled by scenario: lab")
+        self.assertFalse(decisions["headroom"].enabled)
+        self.assertEqual(decisions["headroom"].reason, "level 3 above the active level 2")
+
+    def test_explicit_ik_all_overrides_the_dial(self):
+        decisions, plan = self._decisions({"IK_SCENARIO": "lab", "IK_ALL": "3"})
+        self.assertEqual(plan.level, 3)
+        self.assertEqual(plan.level_source, "ik_all")
+        self.assertTrue(decisions["headroom"].enabled)  # headroom unlocked
+
+    def test_explicit_ik_all_below_dial_disables_members(self):
+        decisions, _ = self._decisions({"IK_SCENARIO": "lab", "IK_ALL": "0"})
+        self.assertFalse(decisions["inside"].enabled)
+        self.assertEqual(decisions["inside"].reason, "level 1 above the active level 0")
+
+    def test_boundary_beats_ik_all(self):
+        decisions, _ = self._decisions({"IK_SCENARIO": "lab", "IK_ALL": "3"})
+        self.assertFalse(decisions["outside"].enabled)
+        self.assertEqual(decisions["outside"].reason, "not named by scenario: lab")
+
+    def test_explicit_off_beats_membership(self):
+        decisions, _ = self._decisions({"IK_SCENARIO": "lab", "IK_INSIDE": "0"})
+        self.assertFalse(decisions["inside"].enabled)
+        self.assertIn("IK_INSIDE=0", decisions["inside"].reason)
+
+    def test_explicit_on_adds_a_non_member(self):
+        decisions, _ = self._decisions({"IK_SCENARIO": "lab", "IK_OUTSIDE": "1"})
+        self.assertTrue(decisions["outside"].enabled)
+        self.assertIn("IK_OUTSIDE=1", decisions["outside"].reason)
+
+    def test_engine_gate_still_holds(self):
+        vllm_only = registry.register(
+            "vllm_only", level=1, engines=("vllm",), plan=lambda ctx: Injection()
+        )
+        self.addCleanup(registry._REGISTRY.pop, "vllm_only", None)
+        plan = registry.plan([self.inside, vllm_only], "sglang", ARGV, {})
+        self.assertFalse({d.feature.name: d for d in plan.decisions}["vllm_only"].enabled)
+
+    def test_plan_records_the_scenario_name(self):
+        self.assertEqual(self._decisions({"IK_SCENARIO": "lab"})[1].scenario, "lab")
+
+    def test_plan_scenario_is_none_without_the_variable(self):
+        self.assertIsNone(self._decisions({"IK_ALL": "1"})[1].scenario)
+
+    def test_no_scenario_keeps_the_level_axis(self):
+        decisions, plan = self._decisions({"IK_ALL": "2"})
+        self.assertEqual(plan.level_source, "ik_all")
+        self.assertIsNone(plan.scenario_dial)
+        self.assertTrue(decisions["inside"].enabled)
+        self.assertTrue(decisions["outside"].enabled)
+        self.assertFalse(decisions["headroom"].enabled)
+
+    def test_empty_scenario_gives_level_source_scenario(self):
+        registry.define_scenario("empty", (), level=0)
+        _, plan = self._decisions({"IK_SCENARIO": "empty"})
+        self.assertEqual(plan.scenario, "empty")
+        self.assertEqual(plan.level_source, "scenario")
+        self.assertEqual(plan.scenario_dial, 0)
+        for decision in plan.decisions:
+            self.assertFalse(decision.enabled)
+
+    def test_unknown_scenario_falls_back_to_the_level_axis(self):
+        decisions, plan = self._decisions({"IK_ALL": "1", "IK_SCENARIO": "nope"})
+        self.assertTrue(decisions["inside"].enabled)
+        self.assertIsNone(plan.scenario)
+        self.assertEqual(len(plan.warnings), 1)
+
+    # -- Preserved from Task 3: static integrity is a transaction. ---------
+
+    def test_engine_incompatible_member_refuses_instead_of_partial_apply(self):
+        # Static integrity is a transaction: a member that cannot support
+        # this engine refuses the whole launch rather than silently running
+        # the scenario one leg short. The engine gate itself (for forced or
+        # level-enabled features) is covered by TestGateChain.
+        vllm_only = registry.register(
+            "vllm_only",
+            level=1,
+            engines=("vllm",),
+            plan=lambda ctx: Injection(),
+        )
+        self.addCleanup(registry._REGISTRY.pop, "vllm_only", None)
+        registry.define_scenario("mixed", ("inside", "vllm_only"), level=1)
+        with self.assertRaises(ConfigError) as ctx:
+            registry.plan([self.inside, vllm_only], "sglang", ARGV, {"IK_SCENARIO": "mixed"})
+        self.assertIn("do not support engine 'sglang'", str(ctx.exception))
+
+    def test_unregistered_members_refuse_the_plan(self):
+        # A scenario wearing a verified name with missing members is silent
+        # drift onto the wrong path — the launcher refuses instead of
+        # warning and activating the rest.
+        registry.define_scenario("ghosty", ("inside", "ghost"), level=1)
+        with self.assertRaises(ConfigError) as ctx:
+            self._decisions({"IK_SCENARIO": "ghosty"})
+        self.assertIn("unregistered feature(s) ghost", str(ctx.exception))
+
+    def test_unrecognized_command_skips_the_mechanism_entirely(self):
+        plan = registry.plan([self.inside], None, ARGV, {"IK_SCENARIO": "nope"})
+        self.assertEqual(plan.decisions, ())
+        self.assertEqual(plan.warnings, ())
+        self.assertIsNone(plan.scenario)
 
 
 if __name__ == "__main__":

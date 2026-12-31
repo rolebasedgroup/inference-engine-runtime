@@ -1,6 +1,6 @@
 ---
 name: inference-kit-integrate
-description: Convert a tuning that has already been validated in a specific scenario (env vars, launch flags, monkey-patches, system knobs) for an inference engine into an inference-kit feature or engine plugin, and produce integration instructions. Covers both the sglang and vllm engines and both the wrapper and library usage modes. Use this skill whenever the user mentions inference-kit, inferencekit, IK_* switches, IK_FEATURE_DIR, feature plugins, sglang.srt.plugins, vllm.general_plugins, or wants to productize a startup/runtime tuning, "turn it into a feature", "integrate it into inference-kit", or "add a plugin to an engine" — even when they do not name inference-kit explicitly.
+description: Convert a tuning that has already been validated in a specific scenario (env vars, launch flags, monkey-patches, system knobs) for an inference engine into an inference-kit feature or engine plugin, and produce integration instructions. Covers both the sglang and vllm engines and both the wrapper and library usage modes. Use this skill whenever the user mentions inference-kit, inferencekit, IK_* switches, IK_EXTENSION_DIR, feature plugins, sglang.srt.plugins, vllm.general_plugins, or wants to productize a startup/runtime tuning, "turn it into a feature", "integrate it into inference-kit", or "add a plugin to an engine" — even when they do not name inference-kit explicitly.
 ---
 
 # inference-kit Tuning Integration
@@ -40,7 +40,7 @@ Do not guess when the mechanism is unclear — ask. A wrong timing judgment is t
 | Must monkey-patch an in-process engine/stdlib object | in-process channel | `apply(ctx) -> ApplyResult` |
 | Needs the engine's official hook framework (e.g. SGLang HookRegistry) | engine plugin layer | see `references/sglang.md` / `references/vllm.md` |
 
-A feature declares **exactly one** of plan / apply. When the same tuning works differently on the two engines (common — the inversion-of-control direction differs), dispatch on `ctx.engine` inside one feature's plan; do not split it into two features.
+A feature declares **at least one** of plan / apply (both when one switch must inject launch flags and hook the running engine). When the same tuning works differently on the two engines (common — the inversion-of-control direction differs), dispatch on `ctx.engine` inside one feature's plan; do not split it into two features.
 
 **Home decision**:
 
@@ -48,7 +48,7 @@ A feature declares **exactly one** of plan / apply. When the same tuning works d
 |---|---|
 | Requires importing the engine itself to implement | **Not inference-kit** — belongs to the engine side. inference-kit never imports the engine; that is an architectural guarantee, not a convention |
 | Generic, belongs in the main repo | `inference_kit/features/<name>.py` (built-in feature) |
-| Scenario-specific, must not enter the main repo | External feature-plugin directory loaded via `IK_FEATURE_DIR` (contract in `references/core-model.md` §External plugins) |
+| Scenario-specific, must not enter the main repo | External extension directory loaded via `IK_EXTENSION_DIR` (contract in `references/core-model.md` §External plugins) |
 | Must alter in-process engine behavior through the engine's official plugin entry | Extend `inference_kit/plugins/<engine>.py` (read the engine reference first) |
 
 Note: adding a built-in feature requires one documentation line in `cli.USAGE` — `tests/test_cli.py` enforces that every registered feature appears there. That is a documentation touch, not a framework change. The external-plugin route needs zero tracked-file changes.
@@ -71,7 +71,7 @@ Read the matching reference before writing code:
 Implementation discipline (every built-in feature follows it; see `inference_kit/features/*.py`):
 
 - **Import-time registration, no top-level side effects**: the module body only calls `registry.register(...)` — no printing, no patching, no threads.
-- **The name is the switch**: `name="my_cache"` → `IK_MY_CACHE=0/1`. Configuration values go in `IK_<NAME>_<PARAM>`; the switch itself is always a pure 0/1. Reserved names `all`/`wrapped`/`dry_run`/`feature_dir` and duplicates are refused.
+- **The name is the switch**: `name="my_cache"` → `IK_MY_CACHE=0/1`. Configuration values go in `IK_<NAME>_<PARAM>`; the switch itself is always a pure 0/1. Reserved names `all`/`wrapped`/`dry_run`/`extension_dir` and duplicates are refused.
 - **Probe versions without importing the engine**: use `inference_kit.engines.installed_version()` (importlib.metadata). Only add a version gate when the mechanism is actually version-dependent — an unknown env var is inert and harmless, so do not invent gates the task did not need. When a gate is needed, prefer `>=` over a strict `==` pin unless only the pinned version was verified.
 - **Skip with `SkipFeature` (soft, reason recorded); use `ConfigError` (hard, blocks startup) only for self-contradictory configuration.** The latter is the only justified reason to block startup, and it must satisfy "continuing would silently take the wrong path" — e.g. a central-mode deployment configured with a decentralized backend. When unsure, use SkipFeature plus a warning.
 - **`plan` must be side-effect free**: no directory creation, no file writes, nothing that would make `IK_DRY_RUN=1` change anything. Any probing must be read-only.
@@ -99,7 +99,7 @@ After implementation, document both usage modes (full commands and env tables li
 - Channel / level / switch: plan|apply, level=N, IK_<NAME>=0|1
 - Configuration: IK_<NAME>_<PARAM>=... (meaning, default)
 - Enable (wrapper): IK_ALL=N inferencekit <engine command>
-- Enable (external plugin): IK_FEATURE_DIR=<dir> plus the wrapper command
+- Enable (external plugin): IK_EXTENSION_DIR=<dir> plus the wrapper command
 - Self-proof: what the Summary should show; in-process, the [inference-kit] lines
 - Escape hatch: IK_<NAME>=0 or IK_ALL=0
 - Verified / unverified: local tests, dry-run, real engine startup — state each
