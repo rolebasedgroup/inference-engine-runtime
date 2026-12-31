@@ -17,13 +17,20 @@ Three rules that must never be broken:
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shlex
 import sys
 import textwrap
 from collections.abc import Mapping
 
-from inference_kit import engines, feature_loader, registry
+from inference_kit import (
+    config_file,
+    engine_plugins,
+    engines,
+    extension_loader,
+    registry,
+)
 from inference_kit import features as _features  # noqa: F401  (registers features)
 from inference_kit.registry import ConfigError, Plan
 
@@ -35,9 +42,29 @@ the engine command, passed through verbatim. Configure via IK_* env vars:
 
   IK_ALL=<0-3>        enable every feature at or below this risk level
   IK_<FEATURE>=0|1    force one feature off or on, ignoring IK_ALL
+  IK_SCENARIO=<name>  activate a named scenario: a pool of features plus a
+                      verified default level. Non-members stay off whatever
+                      IK_ALL says; members run while their level is at or
+                      below the effective level — your explicit IK_ALL if
+                      set, else the scenario's verified level
   IK_DRY_RUN=1        print the Feature Summary and exit without exec'ing
   IK_WRAPPED=1        set automatically on the exec'd engine — features only
                       apply in processes launched by inferencekit
+  IK_ENGINE_PLUGINS_BLOCK=<names>
+                      comma-separated engine plugin (entry-point) names to
+                      keep the engine from loading. inference-kit observes
+                      installed plugins in the Feature Summary (never
+                      loading them) and rewrites the engine's own allowlist
+                      (SGLANG_PLUGINS / VLLM_PLUGINS); a user-set allowlist
+                      always wins
+  IK_CONFIG_FILE=path explicit config file. Without it, inferencekit.toml /
+                        .inferencekit.toml / pyproject.toml ([tool.inferencekit])
+                        is searched from the working directory upward; the
+                        first file found wins. Same keys as the env vars
+                        (kebab-case: level, dry-run, extension-dir, and a
+                        [features.<name>] table per feature with `enabled`
+                        and that feature's own keys). Explicit env vars
+                        always override the file.
 
 features:
   python_pipe_size (level 1)  enlarge multiprocessing spawn pipes to 64 KB (works
@@ -60,14 +87,19 @@ features:
     sglang: nothing injected, the Summary explains what the engine already
     does (auto-binds since 0.5.10)
 
-external feature plugins:
-  IK_FEATURE_DIR=<dir[:dir...]>  load extra features from feature-plugin
-                                directories (absolute paths, ':'-separated).
-                                Every top-level *.py file or package registers
-                                features via inference_kit.registry.register,
-                                the same model as the built-ins above; plugin
-                                code runs in the launcher and in every engine
-                                process.
+  mm_skip_compute_hash (level 2)  skip per-item multimodal content hashing:
+    saves tokenizer-loop CPU, gives up mm cache reuse. In-process via
+    sglang.srt.plugins — pins the sglang Envs default, so a user-set
+    SGLANG_MM_SKIP_COMPUTE_HASH still wins.
+
+extensions:
+  IK_EXTENSION_DIR=<dir[:dir...]>  load extensions from directories (absolute
+                                   paths, ':'-separated). Every top-level *.py
+                                   file or package contributes to the registry
+                                   via inference_kit.registry.register and/or
+                                   define_scenario — the same model as the
+                                   built-ins above; extension code runs in the
+                                   launcher and in every engine process.
 
 examples:
   inferencekit sglang serve --model-path Qwen/Qwen3-8B --tp 8
@@ -91,23 +123,45 @@ def _wrap(prefix: str, text: str, width: int) -> list[str]:
     body = textwrap.wrap(
         text,
         width=max(width - len(prefix), 20),
-        # Break only at spaces: a flag split across lines (say
+        # Break at spaces, never at hyphens: a flag split across lines (say
         # ``--remote-instance-weight-loader-`` / ``backend``) is exactly what
-        # makes a summary unreadable.
+        # makes a summary unreadable. A token longer than the whole line is
+        # still hard-broken: the 78-column invariant is absolute — a
+        # 200-character blob must not blow out the summary either.
         break_on_hyphens=False,
-        break_long_words=False,
+        break_long_words=True,
     ) or [""]
     pad = " " * len(prefix)
     return [prefix + body[0]] + [pad + line for line in body[1:]]
 
 
-def _render_feature_plugins(report: feature_loader.LoadReport, width: int) -> list[str]:
-    """The FEATURE PLUGINS section: what each directory contributed, and every failure."""
-    lines = ["FEATURE PLUGINS"]
+def _row(name: str, detail: str, width: int, indent: str = "  ") -> list[str]:
+    """One Summary row: fixed name column, detail beside it or folded under.
+
+    A name that overruns the column (annotation included) takes the whole
+    first line and the detail moves to a continuation line at the injection
+    indent — a row must never glue the name and the detail together.
+    """
+    fold = f"{indent}    "
+    if len(name) > 24:
+        lines = [f"{indent}{name}"]
+        lines.extend(_wrap(fold, detail, width) if detail else [])
+        return lines
+    head = f"{indent}{name:<26}"
+    if not detail:
+        return [head.rstrip()]
+    if len(head) + len(detail) <= width:
+        return [head + detail]
+    return [head.rstrip()] + _wrap(fold, detail, width)
+
+
+def _render_extensions(report: extension_loader.ExtensionReport, width: int) -> list[str]:
+    """The EXTENSIONS section: what each directory contributed, and every failure."""
+    lines = ["EXTENSIONS"]
     for directory in report.dirs:
-        plugins = [p for p in report.loaded if os.path.dirname(p.path) == directory]
-        names = ", ".join(sorted(n for p in plugins for n in p.features))
-        head = f"{directory}: {len(plugins)} loaded"
+        extensions = [p for p in report.loaded if os.path.dirname(p.path) == directory]
+        names = ", ".join(sorted(n for p in extensions for n in p.features))
+        head = f"{directory}: {len(extensions)} loaded"
         if names:
             head += f" ({names})"
         lines.extend(_wrap("  ", head, width))
@@ -116,7 +170,60 @@ def _render_feature_plugins(report: feature_loader.LoadReport, width: int) -> li
     return lines
 
 
-def render_summary(plan: Plan, feature_report: feature_loader.LoadReport | None = None) -> str:
+def _render_engine_plugins(report: engine_plugins.GateReport, width: int) -> list[str]:
+    """The ENGINE PLUGINS section: installed / blocked / injected allowlist /
+    blocked-but-unreachable / warnings — restructured per spec §3.3."""
+    lines = ["ENGINE PLUGINS".ljust(33) + "observed only; never loaded by inference-kit"]
+    lines.append("  installed:")
+    if report.entries:
+        for entry in report.entries:
+            detail = f"{entry.group:<24}"
+            if entry.dist:
+                detail += f"{entry.dist}"
+            if not entry.blockable:
+                detail += "  [not blockable]"
+            lines.extend(_row(entry.name, detail.strip(), width, indent="    "))
+    else:
+        lines.append("    <none>")
+    if report.blocked:
+        lines.append("  blocked:")
+        for request in report.blocked:
+            lines.extend(_row(request.name, f"by {request.source}", width, indent="    "))
+    if report.inject:
+        lines.append("  injected allowlist:")
+        for key in sorted(report.inject):
+            lines.extend(_wrap("      ", f"{key}={report.inject[key]}", width))
+    if report.unreachable:
+        lines.append("  blocked but unreachable:")
+        for request, reason in report.unreachable:
+            lines.extend(_row(request.name, reason, width, indent="    "))
+    if report.warnings:
+        lines.append("  warnings:")
+        for warning in report.warnings:
+            lines.extend(_wrap("      ", warning, width))
+    return lines
+
+
+def _level_note(plan: Plan) -> str:
+    """The level line's provenance sentence — a full sentence, not a
+    parenthetical code (spec §3.3): 'from the scenario (IK_ALL was not
+    set)' / 'from IK_ALL (overrides the scenario's 1)' / 'from the config
+    file'. Empty when the level is a pure default — nothing to say."""
+    if plan.level_source == "scenario":
+        return f"{plan.level}, from the scenario (IK_ALL was not set)"
+    if not plan.level_source:
+        return ""
+    label = "from IK_ALL" if plan.level_source == "ik_all" else "from the config file"
+    if plan.scenario_dial is not None and plan.scenario_dial != plan.level:
+        return f"{plan.level}, {label} (overrides the scenario's {plan.scenario_dial})"
+    return f"{plan.level}, {label}"
+
+
+def render_summary(
+    plan: Plan,
+    extension_report: extension_loader.ExtensionReport | None = None,
+    report: engine_plugins.GateReport | None = None,
+) -> str:
     """The Feature Summary.
 
     Two things it must always do: show every injected value, because after exec
@@ -127,54 +234,62 @@ def render_summary(plan: Plan, feature_report: feature_loader.LoadReport | None 
     width = 78
     lines = [
         " inferenceKit Feature Summary ".center(width, "="),
-        (
-            f"engine: {plan.engine or 'unrecognized (passing through untouched)'}"
-            f"   IK_ALL={plan.level}"
-        ),
-        "-" * width,
+        f"engine:   {plan.engine or 'unrecognized (passing through untouched)'}",
     ]
+    if plan.scenario is not None:
+        lines.append(f"scenario: {plan.scenario}")
+    note = _level_note(plan)
+    if note:
+        lines.append(f"level:    {note}")
+    lines.append("-" * width)
 
     enabled = [d for d in plan.decisions if d.enabled]
     skipped = [d for d in plan.decisions if not d.enabled]
 
-    provenance = feature_report.provenance if feature_report is not None else {}
+    provenance = extension_report.provenance if extension_report is not None else {}
 
-    lines.append("ENABLED")
+    lines.append(f"ENABLED ({len(enabled)})")
     if enabled:
         for decision in enabled:
             name = decision.feature.name
             if name in provenance:
-                name += f" (feature plugin: {os.path.basename(provenance[name])})"
-            # Pad to the name column, but never below two spaces: an
-            # annotated plugin name overruns the column and must not
-            # glue itself to level=.
-            detail = f"  {name}{' ' * max(22 - len(name), 2)}level={decision.feature.level}"
+                name += f" (extension: {os.path.basename(provenance[name])})"
+            detail = f"level={decision.feature.level}"
             injection = decision.injection
             if injection is not None and injection.note:
                 detail += f"  {injection.note}"
-            lines.append(detail)
+            lines.extend(_row(name, detail, width))
             if injection is not None:
                 if injection.argv:
-                    lines.extend(_wrap("    + argv: ", shlex.join(injection.argv), width))
+                    lines.extend(_wrap("      + argv: ", shlex.join(injection.argv), width))
                 for key in sorted(injection.env):
-                    lines.extend(_wrap("    + env:  ", f"{key}={injection.env[key]}", width))
+                    lines.extend(
+                        _wrap(
+                            "      + env:  ",
+                            f"{key}={injection.env[key]}",
+                            width,
+                        )
+                    )
     else:
         lines.append("  <none>")
 
-    lines.append("SKIPPED")
+    lines.append(f"SKIPPED ({len(skipped)})")
     if skipped:
         for decision in skipped:
-            lines.append(f"  {decision.feature.name:<22}{decision.reason}")
+            lines.extend(_row(decision.feature.name, decision.reason, width))
     else:
         lines.append("  <none>")
+
+    if report is not None and not report.is_quiet:
+        lines.extend(_render_engine_plugins(report, width))
 
     if plan.warnings:
         lines.append("WARNINGS")
         for warning in plan.warnings:
-            lines.append(f"  {warning}")
+            lines.extend(_wrap("  ", warning, width))
 
-    if feature_report is not None and feature_report.dirs:
-        lines.extend(_render_feature_plugins(feature_report, width))
+    if extension_report is not None and extension_report.dirs:
+        lines.extend(_render_extensions(extension_report, width))
 
     lines.append("=" * width)
     return "\n".join(lines) + "\n"
@@ -186,36 +301,108 @@ def main() -> None:
         sys.stderr.write(USAGE)
         raise SystemExit(0 if argv else 2)
 
-    env = os.environ
     engine = engines.detect(argv)
+    env: Mapping[str, str] = os.environ
+    config: config_file.FileConfig | None = None
+    if engine is not None:
+        # Rule 2: an unrecognized command is exec'd through unchanged, so
+        # the config file is only consulted once the engine is ours. A hard
+        # file failure here may refuse *this* start, never a pass-through.
+        try:
+            config = config_file.read(os.environ)
+        except config_file.ConfigFileError as exc:
+            sys.stderr.write(f"[inferencekit] refusing to start: {exc}\n")
+            raise SystemExit(78)  # EX_CONFIG
+        env = {**config_file.framework_values(config), **os.environ}
 
-    # External feature plugins load only for a recognized engine: an
+    # External extensions load only for a recognized engine: an
     # unrecognized command is passed through untouched and must not run
-    # plugin code.
-    feature_report = feature_loader.load(env) if engine is not None else None
+    # extension code.
+    extension_report = extension_loader.load(env) if engine is not None else None
+
+    if config is not None:
+        # Phase two: external extensions have registered by now, so their
+        # [features.<name>] sections validate like the built-ins'.
+        file_env, file_warnings = config_file.feature_values(config)
+        for warning in (*config.warnings, *file_warnings):
+            sys.stderr.write(f"[inferencekit] config: {warning}\n")
+        env = {**file_env, **env}
 
     try:
-        plan = registry.plan(registry.registered(), engine, argv, env)
+        plan = registry.plan(
+            registry.registered(),
+            engine,
+            argv,
+            env,
+            external=(
+                frozenset(extension_report.provenance)
+                if extension_report is not None
+                else frozenset()
+            ),
+        )
     except ConfigError as exc:
         # The one case where we refuse to start: continuing would silently take
-        # the wrong path. IK_ALL=0 disables every feature and so every precheck.
+        # the wrong path. With no explicit gesture (no IK_<NAME>=1, no
+        # IK_SCENARIO) IK_ALL=0 disables every feature and so every precheck.
         sys.stderr.write(f"[inferencekit] refusing to start: {exc}\n")
         raise SystemExit(78)  # EX_CONFIG
 
+    if (
+        plan.level_source == "ik_all"
+        and "IK_ALL" not in os.environ
+        and config is not None
+        and "level" in config.framework
+    ):
+        # The file set the dial, the user's env only carried it forward: the
+        # note must name the true source (spec §3.3).
+        plan = dataclasses.replace(plan, level_source="file")
+
+    report = (
+        engine_plugins.gate(
+            engine,
+            env,
+            [d.feature for d in plan.decisions if d.enabled],
+            plan.env,
+        )
+        if engine is not None
+        else None
+    )
+
     dry_run = _flag(env, "IK_DRY_RUN")
-    feature_plugins_active = feature_report is not None and feature_report.dirs
-    if dry_run or not plan.is_noop or plan.warnings or feature_plugins_active:
-        sys.stderr.write(render_summary(plan, feature_report))
+    extension_dirs_active = extension_report is not None and extension_report.dirs
+    if (
+        dry_run
+        or not plan.is_noop
+        or plan.warnings
+        # A resolved scenario is an explicit gesture even when it enables
+        # nothing: the summary header is the only evidence the name resolved.
+        or plan.scenario is not None
+        or extension_dirs_active
+        or (report is not None and not report.is_quiet)
+    ):
+        sys.stderr.write(render_summary(plan, extension_report, report))
 
     final_argv = list(argv) + list(plan.argv_extra)
     final_env = dict(env)
-    final_env.update(plan.env)
+    # The gating mechanism owns the engine allowlist keys: a feature trying
+    # to set them was already warned inside gate(); filter the delta so the
+    # mechanism's own value (report.inject) is the only one that lands.
+    final_env.update(
+        {key: value for key, value in plan.env.items() if key not in engine_plugins.MANAGED_KEYS}
+    )
     if engine is not None:
         # Runtime state, not user config: the launcher stamps the marker so
         # in-process features (engine plugin path) can tell a wrapped launch
         # from a stray env var. Never set on an unrecognized command — that
         # path stays byte-identical to running without inference-kit.
         final_env[registry.WRAPPED] = "1"
+        if report is not None:
+            final_env.update(report.inject)
+        if config is not None and config.path is not None:
+            # Pin the file for the in-process half: it re-reads exactly this
+            # file instead of re-discovering from a possibly different cwd,
+            # so both halves can never disagree about the configuration.
+            final_env[config_file.CONFIG_FILE_VAR] = config.path
 
     if dry_run:
         sys.stderr.write("[inferencekit] IK_DRY_RUN=1, not exec'ing. Would run:\n")

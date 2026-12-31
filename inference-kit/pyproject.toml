@@ -20,6 +20,11 @@ classifiers = [
 # 运行期零依赖:inferenceKit 只做 env/argv 计算然后 execvpe。
 dependencies = []
 
+# 可选:Python < 3.11 上解析 TOML 配置文件(inferencekit.toml / pyproject.toml
+# [tool.inferencekit])。3.11+ 用标准库 tomllib,装了也不会引入任何包。
+[project.optional-dependencies]
+toml = ["tomli>=1.1.0; python_version < '3.11'"]
+
 [project.urls]
 Homepage = "https://github.com/rolebasedgroup/inference-engine-runtime/tree/main/inference-kit"
 Documentation = "https://github.com/rolebasedgroup/inference-engine-runtime/tree/main/inference-kit/docs"

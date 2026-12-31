@@ -7,12 +7,14 @@ side-effect free.
 
 from inference_kit.features import (
     access_log_filter,
+    mm_skip_compute_hash,
     numa_affinity,
     python_pipe_size,
 )
 
 __all__ = [
     "access_log_filter",
+    "mm_skip_compute_hash",
     "numa_affinity",
     "python_pipe_size",
 ]

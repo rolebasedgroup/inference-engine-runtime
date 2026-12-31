@@ -13,6 +13,7 @@ inferenceKit 自己不吃任何 flag —— `argv[1:]` 整个就是引擎命令,
 内置 feature:
 
 - **`access_log_filter`(level 1)** —— 让指定 endpoint 不出现在 HTTP access log 里。`IK_ACCESS_LOG_FILTER_ENDPOINTS=/health,/metrics` 给出逗号分隔的路径列表,**无默认值**——不配置就什么都不屏蔽。条目必须以 `/` 开头(否则丢弃并在 Summary 里告警);两个引擎都不展开通配符,含 `*`/`?` 的条目按字面匹配并告警;sglang 下 `/` 是所有路径的前缀,会屏蔽全部 access log(告警)。sglang ≥ 0.5.8 注入 `--uvicorn-access-log-exclude-prefixes`(**前缀**匹配,`/health` 同时覆盖 `/health_generate`);vLLM ≥ 0.16.0 注入 `--disable-access-log-for-endpoints`(**精确路径**匹配)。以下情况记为 SKIPPED 并写明原因,绝不注入:版本过旧、版本无法探测、边界版本的预发布构建(如 `0.5.8rc1`,可能早于该 flag 合入,注入会让引擎启动失败)、用户已自行传入同名 flag(含 vLLM 的 `--disable-uvicorn-access-log`)、vLLM 侧设置了日志配置文件(`--log-config-file` 或 `VLLM_LOGGING_CONFIG_PATH`,vLLM 优先用配置文件而忽略该 flag)。
+- **`mm_skip_compute_hash`(level 2)** —— 跳过多模态内容的逐项 hash:省下 tokenizer 事件循环上的 CPU,代价是放弃多模态缓存复用;适合一次性/嵌入负载,重复输入的在线服务应保持关闭。进程内 feature,只钉 sglang 的 `SGLANG_MM_SKIP_COMPUTE_HASH` 默认值,用户显式设置的值仍然优先。
 
 ## 交付形态(镜像内预装目录 + 共享目录 + `PYTHONPATH`)
 
@@ -51,6 +52,40 @@ wheel 是纯 Python 的 `py3-none-any`、零运行时依赖。发布镜像(`Dock
   安装,避免出现两份 dist-info 引起歧义。
 - **只读挂载无影响**:launcher 与 shim 都不写包目录。
 
+## Configuration file
+
+`IK_*` settings can also live in a TOML file — the same keys the env vars
+use, explicit env vars always winning:
+
+- `IK_CONFIG_FILE=<path>` pins an explicit file; otherwise
+  `inferencekit.toml` / `.inferencekit.toml` / `pyproject.toml` (with a
+  `[tool.inferencekit]` table) is searched from the working directory
+  upward, first hit wins.
+- Python ≥ 3.11 needs nothing; on 3.9/3.10 install the optional parser:
+  `pip install inference-kit[toml]` (without it the file is ignored with a
+  warning).
+
+```toml
+# inferencekit.toml
+level = 1                          # IK_ALL
+
+[features.python_pipe_size]
+enabled = true                     # IK_PYTHON_PIPE_SIZE
+size-bytes = "64k"                 # IK_PYTHON_PIPE_SIZE_BYTES
+```
+
+Feature plugins declare their own file keys via `registry.register(...,
+params={"file-key": "IK_VAR"})`; unknown sections and keys warn and are
+ignored.
+
+A top-level `scenario = "<name>"` key activates a named scenario preset, the
+equivalent of `IK_SCENARIO`. Scenarios, the engine-plugin gating and the
+`IK_*` switches are described in [docs/FEATURES.md](docs/FEATURES.md).
+
+The staged `/ik` directory carries no extras (`pip install --no-deps`
+skips them), so an engine image on Python 3.9/3.10 that should honour the
+file needs `tomli` added to the directory as well.
+
 ## 两支柱
 
 | 支柱 | 职责 | 状态 |
@@ -62,7 +97,7 @@ wheel 是纯 Python 的 `py3-none-any`、零运行时依赖。发布镜像(`Dock
 
 | 文档 | 内容 |
 |---|---|
-| [docs/FEATURES.md](docs/FEATURES.md) | **feature 插件编写指南** —— `IK_FEATURE_DIR` 外部插件、gate 链、合并规则 |
+| [docs/FEATURES.md](docs/FEATURES.md) | **feature 插件编写指南** —— `IK_EXTENSION_DIR` 外部插件、gate 链、合并规则 |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | **依赖结构** —— 运行期只用标准库,开发期只加 Ruff |
 
 两个值得先读的结论:
