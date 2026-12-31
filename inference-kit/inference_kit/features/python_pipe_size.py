@@ -239,4 +239,5 @@ FEATURE = registry.register(
     level=1,  # O1: equivalent-capacity default, no behavior change
     engines=(SGLANG,),  # the only activation channel today is the sglang plugin
     apply=apply,
+    params={"size-bytes": SIZE_VAR},
 )

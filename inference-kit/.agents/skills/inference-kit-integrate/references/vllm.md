@@ -28,7 +28,7 @@ Another exec-injection example: `--numa-bind` (≥ 0.19.2, default off; requires
 To turn a new tuning into a vLLM in-process feature, there are two paths:
 
 1. **Follow the scaffold pattern** (dedicated switch + version pin + idempotent patch): suitable for engine-level experiments unrelated to the framework gate chain; copy the existing register() and its tests.
-2. **Wire it into the registry**: make register() follow the sglang.py flow (wrapper gate → feature_loader.load → runtime.apply_all(VLLM) → render) and write the tuning as an `apply` feature. This is the framework direction, but it is a change to the plugin entry — tell the user explicitly and add tests.
+2. **Wire it into the registry**: make register() follow the sglang.py flow (wrapper gate → extension_loader.load → runtime.apply_all(VLLM) → render) and write the tuning as an `apply` feature. This is the framework direction, but it is a change to the plugin entry — tell the user explicitly and add tests.
 
 ## Verification layers
 

@@ -1,6 +1,6 @@
 # Usage mode 2: library / in-process
 
-Source anchors: `inference_kit/runtime.py`, `plugins/sglang.py`, `plugins/vllm.py`, `feature_loader.py`.
+Source anchors: `inference_kit/runtime.py`, `plugins/sglang.py`, `plugins/vllm.py`, `extension_loader.py`.
 
 ## Shape
 
@@ -20,7 +20,7 @@ Both halves share one registry and one gate chain, so what the launcher Summary 
 ```
 inferencekit <engine command> (recognized) → exec stamps IK_WRAPPED=1
   → engine starts → entry point register()
-  → wrapper gate passes → feature_loader.load(env) (the same external directories)
+  → wrapper gate passes → extension_loader.load(env) (the same external directories)
   → runtime.apply_all(engine) → per-feature gates → apply(ctx) → render output
 ```
 
